@@ -21,22 +21,39 @@ bevel-aware + custom-normals skip, Blender 4.2+ support, manuals v1.8.0.
   Topology + Transforms) driving the category switches in one click.
 
 ## v1.9.x — панели и масштаб
-- **Objects panel redesign**: the list is noisy (search + toggles + dropdown +
-  Collapse All + V/E/F/T + 3-button rows in one stack).  Redesign mockup
-  first, approval by the author, then implementation.
-- **Skip hidden objects** option for Scene scope (big assemblies); measure
-  performance on 100k+ object assemblies alongside (snapshot engine + dirty
-  caching already cover the common case — this is about the extremes).
-- **Default preset**: one preset marked as default.  Applied at the FIRST
-  validation run in a new scene with a one-time dialog — never silently
-  ("everything turned red after the update" is a release-notes generator).
-- **Check search field**; "?" on a finding opens its manual section.
-- **Checker reference generated from the registry**: markdown/docx tables
-  from CHECK_SEVERITY / CHECK_CATEGORIES via the manual generator, built in
-  CI — retires the hand-maintained pair reference (stale since v1.5.2).
-- **Blender compatibility policy in README** (public): supported = 4.2 LTS +
-  5.2, the CI matrix is the gate; Blender API breaking changes get a major
-  bump.
+Implemented in main (unreleased — the release number waits for the author):
+- **Check search field**: filters the check grid rows across categories
+  (case-insensitive substring on the check label); while active it overrides
+  collapse so matches show without clicking through; "X" clears it.
+- **"?" on a finding** opens the checker's entry — the same class docstring
+  the generated `docs/CHECKS.md` reference uses (severity · category · what
+  it looks for).  Works offline, cannot drift from the code.
+- **Skip hidden objects** (Preferences → Scene / Collection Scope, default
+  OFF): Scene/Collection runs don't queue viewport-hidden objects (outliner
+  eye, monitor icon, disabled parent collection).  hide_render is ignored on
+  purpose — an object hidden only from the camera still belongs to the asset;
+  explicit selection is never filtered.  Measured on synthetic assemblies of
+  one-quad objects (90% hidden), full RUN path: 10k — 2.5s → 0.2s (x12),
+  10001 → 1001 tracked; 100k — 30.9s → 1.9s (x16), 100001 → 10001 tracked.
+  The extremes are survivable: 100k objects validate in ~31s with the
+  snapshot engine, no scene-check blowup.
+- **Default preset**: one preset marked as default (star in the Presets row).
+  At the FIRST validation run of a scene a one-time dialog offers to apply it
+  — never silently ("everything turned red after the update" is a
+  release-notes generator).  The dialog is the only way the default preset
+  enters a scene: OK applies + validates, unchecking validates without it,
+  Cancel aborts.  Scenes saved before the feature never prompt (load_post
+  legacy guard).
+- **Disabled checks / categories in Debug Info** — complement of the active
+  list plus prefs category switches; check keys only, same public-safe
+  contract as the log name masking.
+
+Retired entries (already shipped):
+- Objects panel redesign — done 2026-09-26 (author-approved By-Type rows).
+- Checker reference generated from the registry — `docs/CHECKS.md` + CI
+  freshness gate (core stage 3c).
+- Blender compatibility policy in README — already in both READMEs
+  (4.2 LTS + 5.2, CI matrix is the gate, API breaks = major bump).
 
 ## Hierarchy redesign — one scan, one flat list (planned)
 The hierarchy block grew features across three phases (stale badge, per-root

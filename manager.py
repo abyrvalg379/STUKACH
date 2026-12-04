@@ -57,20 +57,60 @@ def _sanitize_log_line(line: str) -> str:
     return line
 
 
+def filter_hidden_objects(objs):
+    """Drop viewport-hidden objects when the 'skip hidden' preference is on.
+
+    Scene / Collection scope only — explicit selection is never filtered.
+    'Hidden' = invisible in the viewport (outliner eye, monitor icon, or a
+    disabled parent collection).  hide_render is ignored on purpose: an
+    object hidden only from the camera still belongs to the asset.
+    """
+    try:
+        addon_name = __name__.rsplit(".", 1)[0]
+        prefs = bpy.context.preferences.addons[addon_name].preferences
+    except Exception:
+        prefs = None
+    if not (prefs and getattr(prefs, "skip_hidden_objects", False)):
+        return list(objs)
+    kept = []
+    for o in objs:
+        try:
+            if o.visible_get():
+                kept.append(o)
+        except Exception:
+            kept.append(o)  # probe failure — keep, never silently drop
+    return kept
+
+
 def get_debug_info() -> str:
     """One-clipboard diagnostic snapshot: versions, session state, recent log.
 
     Public-safe by design: scene names are masked and no OS username is
     included — this text is meant to be pasted into public issues."""
     import bpy
+    wm_props = bpy.context.window_manager.mesh_check_props
+    active = [c for c in _AC_CHECK_PROPS if getattr(wm_props, c, False)]
     lines = [
         f"STUKACH v{get_addon_version()}",
         f"Blender {bpy.app.version_string} | {_platform.system()} {_platform.release()} | Python {_platform.python_version()}",
         f"Mode: {bpy.context.object.mode if bpy.context.object else '?'} | Scope: {MeshCheck._scope} | Tracked: {len(MeshCheck.objects)}",
-        "Active checks: " + (", ".join(c for c in _AC_CHECK_PROPS
-                                        if getattr(bpy.context.window_manager.mesh_check_props, c, False)) or "none"),
-        "--- recent log (scene names masked) ---",
+        "Active checks: " + (", ".join(active) or "none"),
+        "Disabled checks: " + (", ".join(c for c in _AC_CHECK_PROPS
+                                        if c not in active) or "none"),
     ]
+    # Category switches live in preferences — a check under a disabled
+    # category never runs even with its own toggle on.  Check keys only,
+    # nothing scene-derived — same public-safe contract as the log masking.
+    try:
+        from .properties import CHECK_CATEGORIES, category_enabled
+        off_cats = [cat for cat, checks in CHECK_CATEGORIES.items()
+                    if not category_enabled(checks[0])]
+    except Exception:
+        off_cats = []
+    if off_cats:
+        lines.append("Disabled categories: " + ", ".join(off_cats)
+                     + " (their checks never run)")
+    lines.append("--- recent log (scene names masked) ---")
     lines.extend(_sanitize_log_line(l) if l.startswith("[AssetChecker]") else l
                  for l in (LOG_RING or ["(empty)"]))
     lines.append(f"Session log file: {_os.path.join('%TEMP%', _os.path.basename(_LOG_PATH))}")
@@ -848,7 +888,8 @@ class MeshCheck:
         When provided, calls wm.progress_begin / progress_update / progress_end
         so Blender shows OS-level progress (title-bar + taskbar) during heavy scans.
         """
-        mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+        mesh_objs = filter_hidden_objects(
+            [o for o in bpy.context.scene.objects if o.type == "MESH"])
         total = len(mesh_objs)
         if wm is not None and total:
             wm.progress_begin(0, total)
@@ -877,7 +918,8 @@ class MeshCheck:
 
         *wm* — optional WindowManager for progress reporting.
         """
-        mesh_objs = [o for o in col.all_objects if o.type == "MESH"]
+        mesh_objs = filter_hidden_objects(
+            [o for o in col.all_objects if o.type == "MESH"])
         total = len(mesh_objs)
         if wm is not None and total:
             wm.progress_begin(0, total)
@@ -1609,6 +1651,7 @@ _AC_UI_PROPS: frozenset = frozenset({
     'cat_cleanup_open',
     'obj_list_open', 'uv_td_scope_active',
     'hierarchy_block_open', 'live_update',
+    'default_preset_asked',
 })
 _AC_ALL_PROPS: frozenset = _AC_CHECK_PROPS | _AC_UI_PROPS
 
@@ -1647,15 +1690,19 @@ def _ac_load_post(*args):
         if scene is None:
             return
         raw = scene.get(_AC_STATE_KEY)
-        if not raw:
-            return
-
-        state = _json.loads(raw)
 
         wm = getattr(bpy.context, 'window_manager', None)
         if wm is None or not hasattr(wm, 'mesh_check_props'):
             return
         mc = wm.mesh_check_props
+
+        if not raw:
+            # Fresh scene (no saved state): the default-preset prompt may
+            # fire at its first validation run.
+            mc.default_preset_asked = False
+            return
+
+        state = _json.loads(raw)
 
         restored = 0
         for key, val in state.items():
@@ -1666,6 +1713,10 @@ def _ac_load_post(*args):
                 restored += 1
             except Exception:
                 pass
+
+        # Legacy scene (saved before the default-preset feature): never nag
+        if 'default_preset_asked' not in state:
+            mc.default_preset_asked = True
 
         MeshCheck._state_restored = True
         apply_startup_mode()   # the startup pref wins over the saved mode

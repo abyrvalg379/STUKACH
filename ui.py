@@ -1115,6 +1115,11 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
             )
             op.obj_name   = obj.name
             op.check_name = check
+            op = rr.operator(
+                "asset_checker.check_help",
+                text="", icon="QUESTION", emboss=False,
+            )
+            op.check = check
 
         # every finding is its own slim strip — visible separation between
         # different error types
@@ -1459,6 +1464,13 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
         preset_row.separator(factor=0.4)
         preset_row.operator("asset_checker.preset_add",    text="", icon="ADD",    emboss=False)
         preset_row.operator("asset_checker.preset_remove", text="", icon="REMOVE", emboss=False)
+        # Star: mark the active preset as the default one (one-time dialog at
+        # the first validation run of a scene offers to apply it)
+        _prefs = _get_prefs()
+        _active = getattr(_prefs, "preset_active", "") if _prefs else ""
+        _is_default = bool(_active) and _active == getattr(_prefs, "default_preset_name", "")
+        preset_row.operator("asset_checker.preset_set_default", text="",
+                            icon="CHECKMARK" if _is_default else "DOT", emboss=False)
         # EXPORT opens a submenu listing each saved preset (per-preset export)
         preset_row.menu("ASSET_CHECKER_MT_preset_export", text="", icon="EXPORT")
         preset_row.operator("asset_checker.preset_import", text="", icon="IMPORT", emboss=False)

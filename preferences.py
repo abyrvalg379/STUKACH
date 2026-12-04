@@ -267,6 +267,13 @@ class MeshCheckPreferences(AddonPreferences):
     # Check presets (v1.4.1) — named sets of enabled checks
     presets:       CollectionProperty(type=StukachPresetItem)
     preset_active: StringProperty(name="Active Preset", default="")
+    default_preset_name: StringProperty(
+        name="Default Preset",
+        default="",
+        description="Preset offered by a one-time dialog at the first validation "
+                    "run of a scene — never applied silently (toggle with the "
+                    "star button in the Presets row)",
+    )
 
     # Update checker — state of the last manual check
     update_auto_check: BoolProperty(
@@ -436,6 +443,17 @@ class MeshCheckPreferences(AddonPreferences):
     enable_cleanup:    BoolProperty(name="Cleanup",    default=True,
                                     description="Show and run the CLEANUP checks")
 
+    # Scene / Collection scope: skip viewport-hidden objects (big assemblies).
+    # Default off — validation never changes its object set silently.
+    skip_hidden_objects: BoolProperty(
+        name="Skip Hidden Objects",
+        default=False,
+        description="Scene/Collection scope: do not queue objects hidden in the "
+                    "viewport (outliner eye, monitor icon, or a disabled parent "
+                    "collection). Objects hidden only from render are still "
+                    "validated. Explicit selection is never filtered",
+    )
+
     # UV PADDING settings
     uv_padding_texture_size: EnumProperty(
         name="Padding Texture Size",
@@ -603,6 +621,13 @@ class MeshCheckPreferences(AddonPreferences):
         hint = box.row()
         hint.enabled = False
         hint.label(text="Disabled: hidden in the panel, never runs, not in reports", icon="INFO")
+
+        box = layout.box()
+        box.label(text="Scene / Collection Scope", icon="RESTRICT_VIEW_OFF")
+        box.prop(self, "skip_hidden_objects")
+        hint = box.row()
+        hint.enabled = False
+        hint.label(text="Big assemblies: hidden objects are not queued for validation", icon="INFO")
 
     def _draw_section_overlay(self, layout):
         box = layout.box()

@@ -158,6 +158,12 @@ def enable_depsgraph_handler(self, context):
 
 def update_overlay(self, context):
     from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU
+    if self.show_overlay and context.object is not None \
+            and _default_preset_gate(context, "RUN"):
+        # The prompt took over — it re-enables the overlay after the answer.
+        # Nothing is tracked yet at this point, so the revert is free.
+        self.show_overlay = False
+        return
     self.check_data = self.show_overlay
     if self.show_overlay:
         MeshCheck._state_restored = False   # settings consumed — clear the banner
@@ -243,11 +249,174 @@ def _preset_dir():
                                    create=True)
 
 
+def apply_preset_file(name: str) -> bool:
+    """Exec a saved preset file — the same .py format the native preset
+    framework writes (mc.<key> = True/False lines)."""
+    import os
+    path = os.path.join(_preset_dir(), name + ".py")
+    if not os.path.isfile(path):
+        return False
+    with open(path, "r", encoding="utf-8") as fh:
+        src = fh.read()
+    exec(compile(src, path, "exec"), {"__name__": "__preset__"})
+    return True
+
+
+class ASSET_CHECKER_OT_apply_preset(bpy.types.Operator):
+    """Apply a check preset (also remembers it as the active preset)"""
+    bl_idname = "asset_checker.apply_preset"
+    bl_label = "Apply Check Preset"
+    bl_options = {'INTERNAL'}
+
+    filepath: StringProperty(subtype='FILE_PATH', options={'HIDDEN'})
+    menu_idname: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        import os
+        name = os.path.splitext(os.path.basename(self.filepath))[0]
+        if not apply_preset_file(name):
+            self.report({'WARNING'}, f"Preset '{name}' not found")
+            return {'CANCELLED'}
+        prefs = _get_addon_prefs(context)
+        if prefs:
+            prefs.preset_active = name
+        self.report({'INFO'}, f"Applied preset '{name}'")
+        return {'FINISHED'}
+
+
+class ASSET_CHECKER_OT_preset_set_default(bpy.types.Operator):
+    """Mark / unmark the active preset as the default one (offered by a
+    one-time dialog at the first validation run of a scene)"""
+    bl_idname = "asset_checker.preset_set_default"
+    bl_label = "Toggle Default Preset"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        prefs = _get_addon_prefs(context)
+        if not prefs:
+            return {'CANCELLED'}
+        name = (prefs.preset_active or "").strip()
+        if not name:
+            self.report({'WARNING'}, "Save or apply a preset first")
+            return {'CANCELLED'}
+        if prefs.default_preset_name == name:
+            prefs.default_preset_name = ""
+            self.report({'INFO'}, f"'{name}' is no longer the default preset")
+        else:
+            prefs.default_preset_name = name
+            self.report({'INFO'}, f"'{name}' is the default preset now")
+        return {'FINISHED'}
+
+
+class ASSET_CHECKER_OT_default_preset_prompt(bpy.types.Operator):
+    """Apply the default check preset? Shown once, at the first validation
+    run of a scene — the preset is never applied silently"""
+    bl_idname = "asset_checker.default_preset_prompt"
+    bl_label = "Default Check Preset"
+    bl_options = {'INTERNAL'}
+
+    preset_name: StringProperty(options={'HIDDEN'})
+    payload: StringProperty(options={'HIDDEN'})
+    apply_default_preset: BoolProperty(name="Apply preset", default=True)
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self, width=340)
+
+    def draw(self, _context):
+        col = self.layout.column()
+        col.label(text=f"Default preset '{self.preset_name}'", icon="PRESET")
+        col.label(text="Apply it to this validation run?")
+        col.prop(self, "apply_default_preset")
+        row = col.row()
+        row.enabled = False
+        row.label(text="Shown once per scene; Cancel = don't validate yet")
+
+    def execute(self, context):
+        if self.apply_default_preset:
+            if apply_preset_file(self.preset_name):
+                self.report({'INFO'}, f"Applied preset '{self.preset_name}'")
+        _dispatch_validation(context, self.payload)
+        return {'FINISHED'}
+
+
+def _dispatch_validation(context, payload: str) -> None:
+    """Re-issue the validation entry the prompt intercepted."""
+    if payload == "RUN":
+        context.window_manager.mesh_check_props.show_overlay = True
+    elif payload == "SCENE":
+        bpy.ops.asset_checker.validate_scene()
+    elif payload == "COLLECTION":
+        bpy.ops.asset_checker.validate_collection()
+
+
+def _default_preset_gate(context, payload: str) -> bool:
+    """One-time 'apply the default preset?' prompt at the first validation run
+    of a scene.  Returns True when the prompt took over — the caller must not
+    start validation; the prompt operator dispatches it after the answer.
+    The flag flips the moment the dialog is shown, so concurrent entry points
+    can never double-prompt.  Nothing is ever applied silently: without the
+    dialog the preset never enters a scene."""
+    mc = context.window_manager.mesh_check_props
+    if mc.default_preset_asked:
+        return False
+    prefs = _get_addon_prefs(context)
+    name = (getattr(prefs, "default_preset_name", "") or "").strip()
+    if not name:
+        return False
+    import os
+    if not os.path.isfile(os.path.join(_preset_dir(), name + ".py")):
+        return False
+    mc.default_preset_asked = True
+    try:
+        bpy.ops.asset_checker.default_preset_prompt(
+            'INVOKE_DEFAULT', preset_name=name, payload=payload)
+        return True
+    except Exception as e:
+        alog(f"[AssetChecker] default preset prompt failed: {e}")
+        return False
+
+
+class ASSET_CHECKER_OT_check_help(bpy.types.Operator):
+    """What this checker looks for — its manual entry"""
+    bl_idname = "asset_checker.check_help"
+    bl_label = "About This Check"
+    bl_options = {'INTERNAL'}
+
+    check: StringProperty(options={'HIDDEN'})
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self, width=440)
+
+    def draw(self, _context):
+        import textwrap
+        from .core import CHECK_TYPES
+        from .ui import CHECK_SEVERITY
+        col = self.layout.column(align=True)
+        col.label(text=_CHECK_LABELS.get(self.check, pretty_name(self.check)),
+                  icon="QUESTION")
+        row = col.row()
+        row.enabled = False
+        row.label(text=f"{CHECK_SEVERITY.get(self.check, 'WARNING')} · "
+                       f"{_CATEGORY_OF.get(self.check, '')}")
+        col.separator(factor=0.6)
+        # Same source as the generated checker reference (docs/CHECKS.md):
+        # the first lines of the checker class docstring.
+        cls = CHECK_TYPES.get(self.check)
+        doc = " ".join((cls.__doc__ or "").split()) if cls else ""
+        if not doc:
+            doc = "(no description yet)"
+        for line in textwrap.wrap(doc, width=62):
+            col.label(text=line)
+
+    def execute(self, _context):
+        return {'FINISHED'}
+
+
 class ASSET_CHECKER_MT_presets(bpy.types.Menu):
     """Check preset dropdown (native preset framework)"""
     bl_label = "Check Presets"
     preset_subdir = "asset_checker"
-    preset_operator = "script.execute_preset"
+    preset_operator = "asset_checker.apply_preset"
 
     def draw(self, _context):
         bpy.types.Menu.draw_preset(self, _context)
@@ -609,6 +778,18 @@ class MESH_CHECK_OT_toggle_category(bpy.types.Operator):
         for c in checks:
             if hasattr(mc, c):
                 setattr(mc, c, not any_on)
+        return {'FINISHED'}
+
+
+class MESH_CHECK_OT_clear_check_filter(bpy.types.Operator):
+    """Очистить поиск по чекам"""
+    bl_idname = "mesh_check.clear_check_filter"
+    bl_label = "Clear Check Search"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        mc = context.window_manager.mesh_check_props
+        mc.check_filter_text = ""
         return {'FINISHED'}
 
 
@@ -1858,9 +2039,11 @@ class ASSET_CHECKER_OT_validate_scene(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU
+        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU, filter_hidden_objects
         wm = context.window_manager
         mc = wm.mesh_check_props
+        if _default_preset_gate(context, "SCENE"):
+            return {'CANCELLED'}
         if not mc.show_overlay:
             mc.show_overlay = True
         # Always ensure GPU handlers are up (covers post-reload where _handler=None
@@ -1875,7 +2058,8 @@ class ASSET_CHECKER_OT_validate_scene(bpy.types.Operator):
         # Progressive: queue the objects — MeshCheckObject instances are built
         # in small timer batches so the UI keeps breathing on large scenes.
         MeshCheck.start_progressive_validation(
-            [o for o in context.scene.objects if o.type == "MESH"])
+            filter_hidden_objects(
+                [o for o in context.scene.objects if o.type == "MESH"]))
         # scene naming audit rides along (name-only pass, cheaper than a checker)
         try:
             from .naming import run_scene_audit
@@ -1897,10 +2081,12 @@ class ASSET_CHECKER_OT_validate_collection(bpy.types.Operator):
         return context.collection is not None
 
     def execute(self, context):
-        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU
+        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU, filter_hidden_objects
         wm  = context.window_manager
         mc  = wm.mesh_check_props
         col = context.collection
+        if _default_preset_gate(context, "COLLECTION"):
+            return {'CANCELLED'}
         if not mc.show_overlay:
             mc.show_overlay = True
         MeshCheckGPU.setup_handler()
@@ -1911,7 +2097,8 @@ class ASSET_CHECKER_OT_validate_collection(bpy.types.Operator):
         MeshCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
         MeshCheck.start_progressive_validation(
-            [o for o in col.all_objects if o.type == "MESH"])
+            filter_hidden_objects(
+                [o for o in col.all_objects if o.type == "MESH"]))
         # scene naming audit rides along (name-only pass, cheaper than a checker)
         try:
             from .naming import run_scene_audit
@@ -3126,6 +3313,22 @@ class MeshCheckProperties(PropertyGroup):
         description="Expand / collapse the per-UDIM padding statistics block",
     )
 
+    # Check grid filter
+    check_filter_text: StringProperty(
+        name="Search Checks",
+        default="",
+        description="Filter the check grid by name (case-insensitive substring); "
+                    "while active, matching rows are shown regardless of collapse state",
+    )
+
+    # Default preset prompt — one-time per scene (persisted via scene _ac_state)
+    default_preset_asked: BoolProperty(
+        name="Default Preset Prompted",
+        default=False,
+        description="Internal: the 'apply default preset?' prompt has already "
+                    "been shown for this scene",
+    )
+
     # Object list filter
     obj_filter_text: StringProperty(
         name="Search",
@@ -3252,6 +3455,15 @@ class MeshCheckProperties(PropertyGroup):
         coordinator_lock = (self.coordinator_mode and bool(
             getattr(addon_prefs, "coordinator_lock", False)))
 
+        # ── Check search: filters rows across categories; while active it
+        # also overrides collapse so matches show without clicking through.
+        ftxt = (self.check_filter_text or "").lower().strip()
+        srow = layout.row(align=True)
+        srow.prop(self, "check_filter_text", text="", icon="VIEWZOOM")
+        if ftxt:
+            srow.operator("mesh_check.clear_check_filter", text="", icon="X")
+
+        drew_any = False
         for cat_name, checks in CHECK_CATEGORIES.items():
             # Category switched off in Preferences — hidden, never executed
             if not category_enabled(checks[0]):
@@ -3260,10 +3472,16 @@ class MeshCheckProperties(PropertyGroup):
             if severity_filter:
                 visible_checks = [c for c in checks
                                   if CHECK_SEVERITY.get(c, 'INFO') in severity_filter]
-                if not visible_checks:
-                    continue
             else:
                 visible_checks = list(checks)
+            if ftxt:
+                visible_checks = [
+                    c for c in visible_checks
+                    if ftxt in _CHECK_LABELS.get(c, pretty_name(c)).lower()
+                    or ftxt in c.lower()
+                ]
+            if not visible_checks:
+                continue
 
             open_prop = f"cat_{cat_name.lower()}_open"
             is_open   = getattr(self, open_prop, True)
@@ -3281,6 +3499,7 @@ class MeshCheckProperties(PropertyGroup):
                             cat_issue_count += chk.count
 
             box = layout.box()
+            drew_any = True
 
             # ── Collapsible header ─────────────────────────────────────────
             # The spacer label after the name is what pushes the Fix button
@@ -3290,7 +3509,7 @@ class MeshCheckProperties(PropertyGroup):
             header.prop(
                 self, open_prop,
                 text="",
-                icon="TRIA_DOWN" if is_open else "TRIA_RIGHT",
+                icon="TRIA_DOWN" if (is_open or ftxt) else "TRIA_RIGHT",
                 emboss=False,
             )
             header.label(
@@ -3332,7 +3551,7 @@ class MeshCheckProperties(PropertyGroup):
             op.category = cat_name
 
             # Hierarchy follows Naming even when the category is collapsed
-            if not is_open:
+            if not is_open and not ftxt:
                 if cat_name == "NAMING":
                     hier_box = layout.box()
                     try:
@@ -3345,7 +3564,12 @@ class MeshCheckProperties(PropertyGroup):
             # ── Check grid ─────────────────────────────────────────────────
             if cat_name == "NAMING":
                 # Naming Contract: three group toggles instead of six checks
-                for glabel, gkey, gprops in _NAMING_GROUPS:
+                groups = _NAMING_GROUPS
+                if ftxt:
+                    vis = set(visible_checks)
+                    groups = [g for g in _NAMING_GROUPS
+                              if ftxt in g[0].lower() or any(c in vis for c in g[2])]
+                for glabel, gkey, gprops in groups:
                     gr = box.row(align=True)
                     all_on = all(getattr(self, c, False) for c in gprops)
                     gop = gr.operator("asset_checker.toggle_naming_group",
@@ -3443,3 +3667,7 @@ class MeshCheckProperties(PropertyGroup):
                     draw_hierarchy_block(hier_box, self)
                 except Exception as _he:
                     alog(f"[AssetChecker] hierarchy block draw error: {_he}")
+
+        # Search with zero matches — say so instead of an empty panel
+        if ftxt and not drew_any:
+            layout.label(text="No matching checks", icon="VIEWZOOM")
