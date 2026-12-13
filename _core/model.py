@@ -76,6 +76,11 @@ class MeshSnapshot:
     _edge_faces: Optional[Dict[int, List[int]]] = field(
         default=None, init=False, repr=False, compare=False)
 
+    # uv_islands() memo: six UV checks ask for the same island map on every
+    # validation pass — compute once per snapshot.
+    _uv_islands: Optional[List[int]] = field(
+        default=None, init=False, repr=False, compare=False)
+
     def vert_edges(self) -> Dict[int, List[int]]:
         """vert → [edge, ...]"""
         if self._vert_edges is None:

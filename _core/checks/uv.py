@@ -18,6 +18,10 @@ def uv_islands(snap: MeshSnapshot, precision: int = 6) -> Optional[List[int]]:
     Loop order follows the face contour: corner i's UV neighbours are
     corners (i-1, i+1) of the same face, so loop indices are derived from
     the per-face flat uv tuples."""
+    if precision == 6:
+        cached = getattr(snap, '_uv_islands', None)
+        if cached is not None:
+            return cached
     face_uvs = snap.face_uvs
     if not face_uvs or all(uvs is None for uvs in face_uvs):
         return None
@@ -80,6 +84,8 @@ def uv_islands(snap: MeshSnapshot, precision: int = 6) -> Optional[List[int]]:
         if r not in roots:
             roots[r] = len(roots)
         out[pi] = roots[r]
+    if precision == 6:
+        snap._uv_islands = out
     return out
 
 
