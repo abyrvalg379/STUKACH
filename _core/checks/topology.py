@@ -132,7 +132,9 @@ def check_duplicate_verts(snap: MeshSnapshot, merge_dist: float = 1e-5) -> Optio
 
     Coincident verts of different shells (bolted plates, stacked parts) are
     intentional hard-surface practice and are NOT flagged (Blender-parity).
-    numpy grid hash — no scipy required."""
+    numpy grid hash — no scipy required.  Fast path is an x-sweep (a
+    duplicate pair can never be farther apart than *merge_dist* along an
+    axis); axis-dense meshes fall back to the grid pass."""
     import numpy as np
     n = len(snap.points)
     if n < 2:
@@ -143,47 +145,89 @@ def check_duplicate_verts(snap: MeshSnapshot, merge_dist: float = 1e-5) -> Optio
     valid = np.where(finite & reasonable)[0]
     if len(valid) < 2:
         return None
+    p = co[valid]
+    limit = max(merge_dist, 1e-12)
 
-    inv = 1.0 / max(merge_dist, 1e-12)
-    g = np.floor(co[valid] * inv).astype(np.int64)
-    cells: dict = {}
-    for row, vi in zip(g, valid):
-        cells.setdefault(tuple(row), []).append(int(vi))
+    # x-sweep: all candidates inside the x window, distance filter after
+    order = np.argsort(p[:, 0], kind="stable")
+    ps = p[order]
+    xs = ps[:, 0]
+    lo = np.searchsorted(xs, xs - limit, side="left")
+    hi = np.searchsorted(xs, xs + limit, side="right")
+    counts = hi - lo
+    total = int(counts.sum())
+    if total <= 2_000_000:
+        starts = np.cumsum(counts) - counts
+        offs = np.arange(total, dtype=np.int64) - np.repeat(starts, counts)
+        jj = np.repeat(lo, counts) + offs
+        ii = np.repeat(np.arange(len(ps)), counts)
+        keep = ii != jj
+        ii, jj = ii[keep], jj[keep]
+        if not ii.size:
+            return None
+        d2 = ((ps[ii] - ps[jj]) ** 2).sum(axis=1)
+        keep = d2 <= limit * limit
+        if not keep.any():
+            return None
+        ia = valid[order[ii[keep]]]
+        ib = valid[order[jj[keep]]]
+    else:
+        ia, ib = _dup_pairs_grid(co, valid, limit)
+        if not ia.size:
+            return None
 
-    def _pairs_close(a_list, b_list):
-        out = []
-        for ia in a_list:
-            for ib in b_list:
-                if ia == ib:
-                    continue
-                d2 = float(((co[ia] - co[ib]) ** 2).sum())
-                if d2 <= merge_dist * merge_dist:
-                    out.append((ia, ib))
-        return out
+    islands = np.asarray(_islands(snap))
+    same = islands[ia] == islands[ib]          # same shell only
+    if not same.any():
+        return None
+    # find_doubles semantics: the higher index is the copy that merges into
+    # the surviving lower-index vertex — only it flags
+    dup = np.unique(np.maximum(ia[same], ib[same]))
+    bad = [("vert", int(i)) for i in dup]
+    return Finding("duplicate_verts", "BLOCKER", len(bad), bad)
 
-    pairs = []
-    for (cx, cy, cz), bucket in cells.items():
+
+def _dup_pairs_grid(co, valid, limit):
+    """Grid-hash fallback for axis-dense meshes: 27-cell neighbourhood,
+    vectorized distance per bucket pair."""
+    import numpy as np
+    inv = 1.0 / limit
+    grid = np.floor(co[valid] * inv).astype(np.int64)
+    cells, inverse = np.unique(grid, axis=0, return_inverse=True)
+    inverse = np.asarray(inverse).ravel()
+    order = np.argsort(inverse, kind="stable")
+    counts = np.bincount(inverse, minlength=len(cells))
+    starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+    buckets = {}
+    for ci in range(len(cells)):
+        key = (int(cells[ci, 0]), int(cells[ci, 1]), int(cells[ci, 2]))
+        buckets[key] = valid[order[starts[ci]:starts[ci] + counts[ci]]]
+
+    lim = limit * limit
+    left, right = [], []
+    for (cx, cy, cz), bucket in buckets.items():
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for dz in (-1, 0, 1):
-                    neighbor = cells.get((cx + dx, cy + dy, cz + dz))
-                    if neighbor is None:
+                    other = buckets.get((cx + dx, cy + dy, cz + dz))
+                    if other is None:
                         continue
-                    pairs.extend(_pairs_close(bucket, neighbor))
-    if not pairs:
-        return None
-
-    islands = _islands(snap)
-    dup = set()
-    for ia, ib in pairs:
-        if islands[ia] == islands[ib]:   # same shell only
-            # find_doubles semantics: the higher index is the copy that
-            # merges into the surviving lower-index vertex — only it flags
-            dup.add(max(ia, ib))
-    if not dup:
-        return None
-    bad = [("vert", int(i)) for i in sorted(dup)]
-    return Finding("duplicate_verts", "BLOCKER", len(bad), bad)
+                    step = max(1, 65536 // max(1, other.size))
+                    for s in range(0, bucket.size, step):
+                        part = bucket[s:s + step]
+                        d2 = ((co[part][:, None, :] - co[other][None, :, :]) ** 2).sum(-1)
+                        ia, ib = np.nonzero(d2 <= lim)
+                        if not ia.size:
+                            continue
+                        va = part[ia]
+                        vb = other[ib]
+                        keep = va != vb
+                        if keep.any():
+                            left.append(va[keep])
+                            right.append(vb[keep])
+    if not left:
+        return np.empty(0, np.int64), np.empty(0, np.int64)
+    return np.concatenate(left), np.concatenate(right)
 
 
 def check_lamina(snap: MeshSnapshot) -> Optional[Finding]:
@@ -217,88 +261,72 @@ def check_zero_length_edges(snap: MeshSnapshot, tol: float = 1e-8) -> Optional[F
     return Finding("zero_length_edges", "BLOCKER", len(bad), bad)
 
 
-def _outline_crosses(pts) -> bool:
-    """True if any two non-adjacent segments of the 2-D polygon intersect."""
-    n = len(pts)
+def _starlike_probe(p2):
+    """Per-contour probes on a projected (F, n, 2) stack: outline crossing,
+    zero-length edge, centroid visibility.  Returns a bad mask per face.
 
-    def cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    Same per-face semantics as the reference loops (strict sign flips,
+    exact-zero touches with the 1e-12 on-segment epsilon, ray-casting
+    inside test, inner-side test against the contour orientation)."""
+    import numpy as np
+    x = p2[:, :, 0]
+    y = p2[:, :, 1]
+    n = x.shape[1]
+    x1, y1 = x, y
+    x2, y2 = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
 
-    def on_seg(a, b, p):
-        return (min(a[0], b[0]) - 1e-12 <= p[0] <= max(a[0], b[0]) + 1e-12 and
-                min(a[1], b[1]) - 1e-12 <= p[1] <= max(a[1], b[1]) + 1e-12)
+    zero_edge = (((x2 - x1) ** 2 + (y2 - y1) ** 2) <= 1e-12).any(axis=1)
 
-    for i in range(n):
-        a1, a2 = pts[i], pts[(i + 1) % n]
-        for j in range(i + 2, n):
-            if i == 0 and j == n - 1:
-                continue   # ring-adjacent segments share a vertex legitimately
-            b1, b2 = pts[j], pts[(j + 1) % n]
-            d1 = cross(b1, b2, a1)
-            d2 = cross(b1, b2, a2)
-            d3 = cross(a1, a2, b1)
-            d4 = cross(a1, a2, b2)
-            if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and \
-               ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)):
-                return True
-            if d1 == 0 and on_seg(b1, b2, a1):
-                return True
-            if d2 == 0 and on_seg(b1, b2, a2):
-                return True
-            if d3 == 0 and on_seg(a1, a2, b1):
-                return True
-            if d4 == 0 and on_seg(a1, a2, b2):
-                return True
-    return False
+    area2 = (x1 * y2 - x2 * y1).sum(axis=1)
+    cx = x.mean(axis=1)
+    cy = y.mean(axis=1)
+    inside = np.zeros(x.shape[0], dtype=bool)
+    if n > 2:
+        ray = (y1 > cy[:, None]) != (y2 > cy[:, None])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xint = (x2 - x1) * (cy[:, None] - y1) / (y2 - y1) + x1
+        inside = ((ray & (cx[:, None] < xint)).sum(axis=1) % 2) == 1
+    orient = np.where(area2 > 0, 1.0, -1.0)
+    cr = (x2 - x1) * (cy[:, None] - y1) - (y2 - y1) * (cx[:, None] - x1)
+    inner_ok = ~((cr * orient[:, None]) < -1e-12).any(axis=1)
+    sees_all = np.where(np.abs(area2) < 1e-12, True, inside & inner_ok)
 
+    pairs = [(i, j) for i in range(n) for j in range(i + 2, n)
+             if not (i == 0 and j == n - 1)]
+    if pairs:
+        ii = np.fromiter((p[0] for p in pairs), dtype=np.int64, count=len(pairs))
+        jj = np.fromiter((p[1] for p in pairs), dtype=np.int64, count=len(pairs))
+        a1x, a1y = x[:, ii], y[:, ii]
+        a2x, a2y = x[:, (ii + 1) % n], y[:, (ii + 1) % n]
+        b1x, b1y = x[:, jj], y[:, jj]
+        b2x, b2y = x[:, (jj + 1) % n], y[:, (jj + 1) % n]
 
-def _has_zero_edge(pts) -> bool:
-    """Zero-length contour edge (consecutive coincident verts — a 'stitched'
-    face).  Maya treats such faces as non-starlike."""
-    n = len(pts)
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        if (x2 - x1) ** 2 + (y2 - y1) ** 2 <= 1e-12:
-            return True
-    return False
+        def _cr(ox, oy, px, py, qx, qy):
+            return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
 
+        d1 = _cr(b1x, b1y, b2x, b2y, a1x, a1y)
+        d2 = _cr(b1x, b1y, b2x, b2y, a2x, a2y)
+        d3 = _cr(a1x, a1y, a2x, a2y, b1x, b1y)
+        d4 = _cr(a1x, a1y, a2x, a2y, b2x, b2y)
+        strict = (((d1 > 0) & (d2 < 0)) | ((d1 < 0) & (d2 > 0))) & \
+                 (((d3 > 0) & (d4 < 0)) | ((d3 < 0) & (d4 > 0)))
 
-def _centroid_sees_all(pts) -> bool:
-    """Vertex-averaged centroid must lie inside the polygon AND on the inner
-    side of every edge (concave faces whose centroid cannot see the whole
-    outline are non-starlike — isStarlike parity)."""
-    n = len(pts)
-    area2 = 0.0
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        area2 += x1 * y2 - x2 * y1
-    if abs(area2) < 1e-12:
-        return True   # degenerate projection — the crossing test decides
-    orient = 1.0 if area2 > 0 else -1.0
-    cx = sum(p[0] for p in pts) / n
-    cy = sum(p[1] for p in pts) / n
+        def _on(ax_, ay_, bx_, by_, px_, py_):
+            return ((np.minimum(ax_, bx_) - 1e-12 <= px_) &
+                    (px_ <= np.maximum(ax_, bx_) + 1e-12) &
+                    (np.minimum(ay_, by_) - 1e-12 <= py_) &
+                    (py_ <= np.maximum(ay_, by_) + 1e-12))
 
-    inside = False
-    j = n - 1
-    for i in range(n):
-        xi, yi = pts[i]
-        xj, yj = pts[j]
-        if (yi > cy) != (yj > cy) and \
-                cx < (xj - xi) * (cy - yi) / (yj - yi) + xi:
-            inside = not inside
-        j = i
-    if not inside:
-        return False
+        touching = \
+            ((d1 == 0) & _on(b1x, b1y, b2x, b2y, a1x, a1y)) | \
+            ((d2 == 0) & _on(b1x, b1y, b2x, b2y, a2x, a2y)) | \
+            ((d3 == 0) & _on(a1x, a1y, a2x, a2y, b1x, b1y)) | \
+            ((d4 == 0) & _on(a1x, a1y, a2x, a2y, b2x, b2y))
+        outline = (strict | touching).any(axis=1)
+    else:
+        outline = np.zeros(x.shape[0], dtype=bool)
 
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        cr = (x2 - x1) * (cy - y1) - (y2 - y1) * (cx - x1)
-        if cr * orient < -1e-12:
-            return False
-    return True
+    return zero_edge | outline | ~sees_all
 
 
 def check_starlike(snap: MeshSnapshot,
@@ -308,49 +336,74 @@ def check_starlike(snap: MeshSnapshot,
     The contour is projected onto the face plane (dominant Newell axis
     dropped; degenerate normal → flattest vertex axis) and tested with
     outline-crossing, zero-edge and centroid-visibility probes.  Faces
-    claimed by zero_area / lamina are excluded — one defect, one finding."""
-    zero_area = {fi for fi, area in enumerate(snap.face_area)
-                 if area < zero_area_threshold}
-    lamina = set()
-    for fi, verts in enumerate(snap.face_verts):
-        n = len(verts)
-        ekeys = set()
-        for i in range(n):
-            a, b = verts[i], verts[(i + 1) % n]
-            ekeys.add((a, b) if a < b else (b, a))
-        if len(set(verts)) < n or len(ekeys) < n:
-            lamina.add(fi)
-    claimed = zero_area | lamina
+    claimed by zero_area / lamina are excluded — one defect, one finding.
+    Probes run vectorized per (arity, projection-axis) batch; the face-level
+    semantics are the reference ones."""
+    import numpy as np
+    pts3 = np.asarray(snap.points, dtype=np.float64)
+    nfaces = len(snap.face_verts)
+    if nfaces == 0 or len(pts3) == 0:
+        return None
 
-    pts3 = snap.points
+    areas = np.asarray(snap.face_area, dtype=np.float64)
+    if areas.size < nfaces:
+        areas = np.concatenate([areas, np.full(nfaces - areas.size, np.inf)])
+    zero_area = areas < zero_area_threshold
+
+    arity = np.fromiter((len(v) for v in snap.face_verts),
+                        dtype=np.int64, count=nfaces)
+    candidates = np.nonzero((arity >= 4) & ~zero_area)[0]
+    if candidates.size == 0:
+        return None
+    cand_arity = arity[candidates]
+
     bad = []
-    for fi, verts in enumerate(snap.face_verts):
-        if fi in claimed or len(verts) < 4:
-            continue
-        poly = [pts3[v] for v in verts]
+    for n in np.unique(cand_arity):
+        ids = candidates[cand_arity == n]
+        idx = np.fromiter((v for fi in ids for v in snap.face_verts[fi]),
+                          dtype=np.int64, count=ids.size * n).reshape(ids.size, n)
+        poly = pts3[idx]
+
+        # lamina — the same rule check_lamina uses; those faces are skipped
+        srt = np.sort(idx, axis=1)
+        dup_vert = (np.diff(srt, axis=1) == 0).any(axis=1)
+        nxt = np.roll(idx, -1, axis=1)
+        keys = np.minimum(idx, nxt) * max(1, len(pts3)) + np.maximum(idx, nxt)
+        keys.sort(axis=1)
+        lamina = dup_vert | (np.diff(keys, axis=1) == 0).any(axis=1)
+
         # dominant Newell axis
-        nx = ny = nz = 0.0
-        n = len(poly)
-        for i in range(n):
-            a, b = poly[i], poly[(i + 1) % n]
-            nx += (a[1] - b[1]) * (a[2] + b[2])
-            ny += (a[2] - b[2]) * (a[0] + b[0])
-            nz += (a[0] - b[0]) * (a[1] + b[1])
-        if nx * nx + ny * ny + nz * nz < 1e-20:
-            spreads = [max(p[k] for p in poly) - min(p[k] for p in poly)
-                       for k in range(3)]
+        a = poly
+        b = np.roll(poly, -1, axis=1)
+        nx = ((a[..., 1] - b[..., 1]) * (a[..., 2] + b[..., 2])).sum(axis=1)
+        ny = ((a[..., 2] - b[..., 2]) * (a[..., 0] + b[..., 0])).sum(axis=1)
+        nz = ((a[..., 0] - b[..., 0]) * (a[..., 1] + b[..., 1])).sum(axis=1)
+        norm2 = nx * nx + ny * ny + nz * nz
+        axis = np.argmax(np.abs(np.stack((nx, ny, nz), axis=1)), axis=1)
+
+        skip = lamina.copy()
+        for row in np.nonzero(norm2 < 1e-20)[0]:
+            p = poly[row]
+            spreads = [p[:, k].max() - p[:, k].min() for k in range(3)]
             if sum(1 for s in spreads if s <= 1e-12) >= 2:
-                continue   # contour is a line — zero_area's domain
-            ax = min(range(3), key=lambda k: spreads[k])
-        else:
-            ax = max(range(3), key=lambda k: abs((nx, ny, nz)[k]))
-        keep = [k for k in range(3) if k != ax]
-        pts = [(p[keep[0]], p[keep[1]]) for p in poly]
-        if (_outline_crosses(pts) or _has_zero_edge(pts)
-                or not _centroid_sees_all(pts)):
-            bad.append(("face", fi))
+                skip[row] = True          # contour is a line — zero_area's domain
+            else:
+                axis[row] = int(np.argmin(spreads))
+
+        for ax in (0, 1, 2):
+            sel = (axis == ax) & ~skip
+            if not sel.any():
+                continue
+            rows = np.nonzero(sel)[0]
+            keep = tuple(k for k in range(3) if k != ax)
+            p2 = poly[sel][:, :, keep]
+            flags = _starlike_probe(p2)
+            for r in np.nonzero(flags)[0]:
+                bad.append(("face", int(ids[rows[r]])))
+
     if not bad:
         return None
+    bad.sort(key=lambda item: item[1])
     return Finding("starlike", "WARNING", len(bad), bad)
 
 
