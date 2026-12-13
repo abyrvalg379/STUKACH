@@ -10,6 +10,10 @@ Pipeline asset validation addon for Blender.
 
 **Blender 4.2+ (tested on 5.2) · v1.9.0
 
+**Demo:** [STUKACH_demo.mp4](https://github.com/abyrvalg379/STUKACH/releases/latest/download/STUKACH_demo.mp4) — a full validation run on a test asset: RUN, findings in the panel, per-issue fixes (25 s).
+
+[![STUKACH demo](docs/demo.gif)](https://github.com/abyrvalg379/STUKACH/releases/latest/download/STUKACH_demo.mp4)
+
 ### Compatibility
 
 Supported: **Blender 4.2 LTS and 5.2** — both are gated by the [CI smoke matrix](https://github.com/abyrvalg379/STUKACH/actions/workflows/smoke.yml) (Ubuntu + Windows) on every change. Blender API breaking changes are handled with a **major version bump**; intermediate versions are best-effort but not tested. Questions and feedback: [Discussions](https://github.com/abyrvalg379/STUKACH/discussions).
