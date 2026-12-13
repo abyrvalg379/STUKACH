@@ -148,14 +148,20 @@ def check_duplicate_verts(snap: MeshSnapshot, merge_dist: float = 1e-5) -> Optio
     p = co[valid]
     limit = max(merge_dist, 1e-12)
 
-    # x-sweep: all candidates inside the x window, distance filter after
-    order = np.argsort(p[:, 0], kind="stable")
+    # sweep along the axis with the smallest candidate window (a duplicate
+    # pair can never be farther apart than *limit* along ANY axis)
+    best = None
+    for ax in (0, 1, 2):
+        order = np.argsort(p[:, ax], kind="stable")
+        coords = p[order, ax]
+        lo = np.searchsorted(coords, coords - limit, side="left")
+        hi = np.searchsorted(coords, coords + limit, side="right")
+        counts = hi - lo
+        total = int(counts.sum())
+        if best is None or total < best[0]:
+            best = (total, order, lo, counts)
+    total, order, lo, counts = best
     ps = p[order]
-    xs = ps[:, 0]
-    lo = np.searchsorted(xs, xs - limit, side="left")
-    hi = np.searchsorted(xs, xs + limit, side="right")
-    counts = hi - lo
-    total = int(counts.sum())
     if total <= 2_000_000:
         starts = np.cumsum(counts) - counts
         offs = np.arange(total, dtype=np.int64) - np.repeat(starts, counts)
@@ -230,22 +236,40 @@ def _dup_pairs_grid(co, valid, limit):
     return np.concatenate(left), np.concatenate(right)
 
 
+def _lamina_mask(idx, npoints):
+    """Rows whose contour repeats a vertex or an edge (vectorized)."""
+    import numpy as np
+    srt = np.sort(idx, axis=1)
+    dup_vert = (np.diff(srt, axis=1) == 0).any(axis=1)
+    nxt = np.roll(idx, -1, axis=1)
+    keys = np.minimum(idx, nxt) * max(1, npoints) + np.maximum(idx, nxt)
+    keys.sort(axis=1)
+    return dup_vert | (np.diff(keys, axis=1) == 0).any(axis=1)
+
+
 def check_lamina(snap: MeshSnapshot) -> Optional[Finding]:
     """Lamina faces — the contour repeats a vertex or traverses the same
     edge twice, so the face has zero thickness (isLamina analog, computed)."""
+    import numpy as np
+    nfaces = len(snap.face_verts)
+    if nfaces == 0:
+        return None
+    arity = np.fromiter((len(v) for v in snap.face_verts),
+                        dtype=np.int64, count=nfaces)
+    npoints = len(snap.points)
     bad = []
-    for fi, verts in enumerate(snap.face_verts):
-        n = len(verts)
+    for n in np.unique(arity):
         if n < 2:
             continue
-        ekeys = set()
-        for i in range(n):
-            a, b = verts[i], verts[(i + 1) % n]
-            ekeys.add((a, b) if a < b else (b, a))
-        if len(set(verts)) < n or len(ekeys) < n:
-            bad.append(("face", fi))
+        ids = np.nonzero(arity == n)[0]
+        idx = np.fromiter((v for fi in ids for v in snap.face_verts[fi]),
+                          dtype=np.int64, count=ids.size * n).reshape(ids.size, n)
+        mask = _lamina_mask(idx, npoints)
+        for r in np.nonzero(mask)[0]:
+            bad.append(("face", int(ids[r])))
     if not bad:
         return None
+    bad.sort(key=lambda item: item[1])
     return Finding("lamina", "BLOCKER", len(bad), bad)
 
 
@@ -365,12 +389,7 @@ def check_starlike(snap: MeshSnapshot,
         poly = pts3[idx]
 
         # lamina — the same rule check_lamina uses; those faces are skipped
-        srt = np.sort(idx, axis=1)
-        dup_vert = (np.diff(srt, axis=1) == 0).any(axis=1)
-        nxt = np.roll(idx, -1, axis=1)
-        keys = np.minimum(idx, nxt) * max(1, len(pts3)) + np.maximum(idx, nxt)
-        keys.sort(axis=1)
-        lamina = dup_vert | (np.diff(keys, axis=1) == 0).any(axis=1)
+        lamina = _lamina_mask(idx, len(pts3))
 
         # dominant Newell axis
         a = poly
