@@ -546,6 +546,25 @@ class MeshCheckGPU:
             cls._shader = gpu.shader.from_builtin('UNIFORM_COLOR')
         return cls._shader
 
+    _point_shader = None
+    _point_shader_failed = False
+
+    @classmethod
+    def get_point_shader(cls):
+        """Point markers with their own gl_PointSize.
+
+        Blender 5.3 made Vulkan the default backend on Windows/Linux, and
+        gpu.state.point_size_set() is ignored there (T142263) - markers would
+        collapse to 1 px. POINT_UNIFORM_COLOR carries a `size` uniform that the
+        vertex shader writes into gl_PointSize, which works on both backends.
+        """
+        if cls._point_shader is None and not cls._point_shader_failed:
+            try:
+                cls._point_shader = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
+            except Exception:
+                cls._point_shader_failed = True
+        return cls._point_shader
+
     @classmethod
     def setup_handler(cls):
         if not cls._handler:
@@ -591,9 +610,20 @@ class MeshCheckGPU:
             entry['face'] = None
 
         pts = checker.get_points(pt_offset)
-        entry['point'] = (
-            batch_for_shader(shader, 'POINTS', {"pos": pts}) if pts else None
-        )
+        entry['point'] = None
+        entry['point_shader'] = None
+        if pts:
+            # Prefer the point shader (own gl_PointSize); fall back to the
+            # shared uniform-color shader when it is unavailable or its vertex
+            # format does not match.
+            psh = cls.get_point_shader()
+            for cand in ([psh, shader] if psh is not None else [shader]):
+                try:
+                    entry['point'] = batch_for_shader(cand, 'POINTS', {"pos": pts})
+                    entry['point_shader'] = cand
+                    break
+                except Exception:
+                    continue
 
         cls._batch_cache[id(checker)] = entry
         checker._gpu_dirty = False
@@ -678,10 +708,27 @@ class MeshCheckGPU:
                             cached['edge'].draw(shader)
 
                         if cached['point']:
-                            shader.uniform_float("color", color)
-                            gpu.state.point_size_set(prefs.point_size)
-                            gpu.state.depth_test_set('NONE' if xray_marks else 'LESS')
-                            cached['point'].draw(shader)
+                            psh = cached.get('point_shader')
+                            if psh is not None and psh is not shader:
+                                # Own gl_PointSize - the only way to get sized
+                                # points on the Vulkan backend (5.3 default).
+                                psh.bind()
+                                psh.uniform_float("color", color)
+                                psh.uniform_float("size", prefs.point_size)
+                                if hasattr(gpu.state, 'program_point_size_set'):
+                                    gpu.state.program_point_size_set(True)
+                                gpu.state.depth_test_set('NONE' if xray_marks else 'LESS')
+                                try:
+                                    cached['point'].draw(psh)
+                                finally:
+                                    if hasattr(gpu.state, 'program_point_size_set'):
+                                        gpu.state.program_point_size_set(False)
+                                    shader.bind()
+                            else:
+                                shader.uniform_float("color", color)
+                                gpu.state.point_size_set(prefs.point_size)
+                                gpu.state.depth_test_set('NONE' if xray_marks else 'LESS')
+                                cached['point'].draw(shader)
 
                     except Exception as e:
                         alog(f"[AssetChecker] Draw error in {check}: {e}")
@@ -691,6 +738,8 @@ class MeshCheckGPU:
             gpu.state.depth_test_set('NONE')
             gpu.state.line_width_set(1.0)
             gpu.state.point_size_set(1.0)
+            if hasattr(gpu.state, 'program_point_size_set'):
+                gpu.state.program_point_size_set(False)
 
 
 class UVCheckGPU:
