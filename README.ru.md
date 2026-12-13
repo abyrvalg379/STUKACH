@@ -10,7 +10,7 @@
 
 *English documentation: [README.md](README.md)*
 
-**Blender 4.2+ (протестировано на 5.2) · v1.9.0 · Автор: Maksim Kovalev**
+**Blender 4.2+ (протестировано на 5.3) · v1.9.0 · Автор: Maksim Kovalev**
 
 **Демо:** [STUKACH_demo.mp4](https://github.com/abyrvalg379/STUKACH/releases/latest/download/STUKACH_demo.mp4) — полный прогон проверки на тестовом ассете: RUN, находки в панели, фиксы по каждой (25 с).
 
@@ -18,7 +18,7 @@
 
 ### Совместимость
 
-Поддерживаются: **Blender 4.2 LTS и 5.2** — оба прогоняются [CI смоук-матрицей](https://github.com/abyrvalg379/STUKACH/actions/workflows/smoke.yml) (Ubuntu + Windows) на каждое изменение. Breaking changes API Blender = **мажорное повышение версии**; промежуточные версии — без гарантий и без тестов. Вопросы и обратная связь: [Discussions](https://github.com/abyrvalg379/STUKACH/discussions).
+Поддерживаются: **Blender 4.2 LTS и 5.3** — оба прогоняются [CI смоук-матрицей](https://github.com/abyrvalg379/STUKACH/actions/workflows/smoke.yml) (Ubuntu + Windows) на каждое изменение. Breaking changes API Blender = **мажорное повышение версии**; промежуточные версии — без гарантий и без тестов. Вопросы и обратная связь: [Discussions](https://github.com/abyrvalg379/STUKACH/discussions).
 
 ---
 

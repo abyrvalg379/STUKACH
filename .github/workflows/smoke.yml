@@ -1,4 +1,4 @@
-name: Smoke
+﻿name: Smoke
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        blender: ["4.2.0", "5.2.2"]
+        blender: ["4.2.0", "5.3.0"]
         exclude:
           - os: windows-latest
             blender: "4.2.0"
@@ -77,7 +77,7 @@ jobs:
       # The checker reference (docs/CHECKS.md) is generated from the code
       # registries - a registry change without the regenerated file fails CI.
       - name: Checker reference is fresh
-        if: matrix.os == 'ubuntu-latest' && matrix.blender == '5.2.2'
+        if: matrix.os == 'ubuntu-latest' && matrix.blender == '5.3.0'
         shell: bash
         env:
           STUKACH_REGISTRY_OUT: ${{ runner.temp }}/stukach_registry_dump.json
