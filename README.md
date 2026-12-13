@@ -136,6 +136,10 @@ The **STUKACH** tab appears in the N-Panel (View3D and UV Editor).
 - **Live Mode** — checks re-run automatically as you edit, no manual re-run
 - **Face Orientation** — Blender's built-in normals overlay, toggled from the panel
 - **Check Presets** — native dropdown; save check sets + naming rules as files, share with the team
+- **Default Preset** — star a preset in the Presets row; the first validation of a new scene offers once to apply it (apply / validate without / cancel); scenes saved before 1.9.0 are never prompted
+- **Check Search** — filter field in the Pipeline Checks grid: a substring narrows the list, X clears; naming groups match by group or check name
+- **Skip Hidden Objects** — preference (Checks → Scene / Collection Scope): objects hidden in the viewport are not queued for validation; a 10k assembly runs 2.5 s → 0.2 s
+- **Check Help «?»** — on any finding row, opens the check description with severity and category
 - **Next Issue** — one button jumps to the next problem object and frames it
 - **Copy Summary** — validation report to the clipboard in one click
 - **Health Strip** — per-category colored status dots in the score block
@@ -152,7 +156,7 @@ The **STUKACH** tab appears in the N-Panel (View3D and UV Editor).
 - **Ignore System** — suppress individual checks per object
 - **Hierarchy Validator** — pipeline structure scan (asset roots, functional layers, `_grp` groups, orphan detection); one flat problem list grouped by asset root — a clean root is a single line and the Outliner stays the place for the full tree; rule rows expand per object with the Fix button on the row (add group suffix, renumber groups) plus connect orphans / create root / asset skeleton generator; auto re-scan in Live mode; per-node ignore; functional-layer whitelist and group suffix configurable in Preferences. In **Coordinator Mode** findings escalate the Asset Status — the hierarchy gate belongs to the acceptance stage, not to work-in-progress
 - **Scene Units Check** — validates METRIC / METERS / scale 1.0
-- **Session Log + Debug Info** — addon diagnostics go to `%TEMP%/stukach.log`; one button copies a diagnostic snapshot to the clipboard
+- **Session Log + Debug Info** — addon diagnostics go to `%TEMP%/stukach.log`; one button copies a diagnostic snapshot to the clipboard (including disabled checks and categories)
 - **Validator Signature** — reports are signed with the validator name (Preferences → Validator)
 - **Mode-aware Reporting** — artist mode copies a compact summary, coordinator mode copies a formal verdict (READY / REVIEW / BLOCKED with fix-first sections)
 
