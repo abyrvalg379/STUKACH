@@ -518,6 +518,16 @@ def st_hierarchy():
            f"hierarchy scanned only {result.objects_scanned} objects")
     eff = naming.hierarchy_effective_issues(result)
     expect(len(eff) >= len(wanted), "hierarchy_effective_issues empty")
+    # the addon's own quarantine collection must pass its own naming rules:
+    # an uppercase marker made col_naming flag itself (17 phantom findings)
+    expect(naming.NamingMarker.COLLECTION_NAME ==
+           naming.NamingMarker.COLLECTION_NAME.lower(),
+           "quarantine collection name must be lowercase")
+    mcol = naming.NamingMarker._find()
+    if mcol is not None:
+        pres = naming.get_active_policy(prefs)
+        expect(not naming.NamingValidator.validate_collection(mcol, policy=pres),
+               "quarantine collection must not flag itself")
     return f"{len(result.issues)} issues, rules {sorted(wanted)}"
 
 

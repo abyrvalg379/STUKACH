@@ -1400,7 +1400,8 @@ class ColNaming(BaseCheck):
         return self._results
 
     def set_datas(self):
-        from .naming import NamingValidator, WARNING, ERROR, get_active_policy, NAMING_RULES
+        from .naming import (NamingValidator, WARNING, ERROR, get_active_policy,
+                             NAMING_RULES, NamingMarker)
         self._results.clear()
         obj = self._parent._object
         try:
@@ -1417,12 +1418,19 @@ class ColNaming(BaseCheck):
         policy = get_active_policy(prefs)
 
         skip_lower = NAMING_RULES["collection"].get("skip_names", set())
+        # the addon's own quarantine collection is bookkeeping, not the asset's
+        # hierarchy: flagging it made col_naming report itself (17 phantom
+        # findings) and flip depending on whether the marker existed
+        own_names = {NamingMarker.COLLECTION_NAME.lower()}
+        own_names.update(n.lower() for n in getattr(NamingMarker, "LEGACY_NAMES", ()))
         # deduplicate: each collection reported only once per checker
         seen: set = set()
         for col in obj.users_collection:
             if col is scene_root:
                 continue
             if col.name.lower() in skip_lower:
+                continue
+            if col.name.lower() in own_names:
                 continue
             if col.name in seen:
                 continue

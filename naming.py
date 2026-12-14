@@ -304,7 +304,8 @@ class NamingMarker:
     remove()     — called on addon unregister (full cleanup)
     """
 
-    COLLECTION_NAME = "_AC_Issues"
+    COLLECTION_NAME = "_ac_issues"          # lowercase: the addon must pass its own rules
+    LEGACY_NAMES    = ("_AC_Issues",)       # pre-1.9.3 name, migrated on sight
     COLOR_TAG       = "COLOR_01"   # Red tag in Blender outliner
 
     @classmethod
@@ -326,7 +327,7 @@ class NamingMarker:
     @classmethod
     def clear(cls) -> None:
         """Remove all objects from the quarantine collection (keep collection)."""
-        col = bpy.data.collections.get(cls.COLLECTION_NAME)
+        col = cls._find()
         if col:
             for obj in list(col.objects):
                 col.objects.unlink(obj)
@@ -334,7 +335,7 @@ class NamingMarker:
     @classmethod
     def remove(cls) -> None:
         """Full removal: unlink from all scenes and delete the collection."""
-        col = bpy.data.collections.get(cls.COLLECTION_NAME)
+        col = cls._find()
         if not col:
             return
         for scene in bpy.data.scenes:
@@ -345,8 +346,27 @@ class NamingMarker:
         bpy.data.collections.remove(col)
 
     @classmethod
-    def _get_or_create(cls):
+    def _find(cls):
+        """The marker collection, migrating a legacy-case name on sight.
+
+        Renaming (instead of recreating) keeps the links and the outliner
+        position, and makes the addon pass its own lowercase collection rule."""
         col = bpy.data.collections.get(cls.COLLECTION_NAME)
+        if col is not None:
+            return col
+        for legacy in cls.LEGACY_NAMES:
+            old = bpy.data.collections.get(legacy)
+            if old is not None:
+                try:
+                    old.name = cls.COLLECTION_NAME
+                except Exception:
+                    pass
+                return old
+        return None
+
+    @classmethod
+    def _get_or_create(cls):
+        col = cls._find()
         if not col:
             try:
                 col = bpy.data.collections.new(cls.COLLECTION_NAME)
