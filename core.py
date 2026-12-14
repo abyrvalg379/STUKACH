@@ -778,6 +778,7 @@ class NonManifold(BaseCheck):
         super().__init__(parent)
         self._tjunction_idx: List[int] = []   # link_faces > 2  → BLOCKER
         self._wire_idx:      List[int] = []   # link_faces == 0 → visualise only
+        self._wire_key = None                 # snapshot stamp the wire list was built for
 
     @property
     def count(self) -> int:
@@ -787,10 +788,25 @@ class NonManifold(BaseCheck):
         # Wire edges are shown in the viewport but never block export.
         return len(self._tjunction_idx)
 
+    def _wire(self) -> List[int]:
+        """Wire edges (conn == 0) — visualisation only, built on demand.
+
+        The validation pass never needs them (count comes from T-junctions),
+        but the viewport and the selection do.  Building the list lazily keeps
+        a RUN free of one full edge scan per object; the scan happens once per
+        snapshot, on the first draw or selection that asks for it."""
+        snap = self._parent.core_snapshot()
+        key = (id(snap), len(snap.edge_conn))
+        if self._wire_key != key:
+            self._wire_idx = [i for i, c in enumerate(snap.edge_conn) if c == 0]
+            self._wire_key = key
+        return self._wire_idx
+
     @property
     def metric_text(self) -> str:
-        if self._wire_idx:
-            return f"+ {len(self._wire_idx)} wire"
+        wire = self._wire()
+        if wire:
+            return f"+ {len(wire)} wire"
         return ""
 
     def set_datas(self):
@@ -798,9 +814,8 @@ class NonManifold(BaseCheck):
 
         finding = _ir.cached_rule("non_manifold", snap)
         # wire edges (conn == 0) are visualised, never counted — the core
-        # finding carries only the counted T-junctions, wire comes from the
-        # snapshot's connectivity (one int pass)
-        self._wire_idx = [i for i, c in enumerate(snap.edge_conn) if c == 0]
+        # finding carries only the counted T-junctions; the wire list is built
+        # lazily by _wire() on the first draw/selection of this snapshot
         if finding is None:
             self._tjunction_idx = []
             return
@@ -825,12 +840,12 @@ class NonManifold(BaseCheck):
         bm.verts.ensure_lookup_table()
         # Both T-junctions and wire edges are highlighted in the viewport.
         coords = self._edge_coords(self._tjunction_idx, bm, wm, _offset)
-        coords += self._edge_coords(self._wire_idx,      bm, wm, _offset)
+        coords += self._edge_coords(self._wire(),      bm, wm, _offset)
         return tuple(coords)
 
     def get_select_data(self):
         # Select all problematic edges so the artist can review & clean up.
-        return ('EDGE', self._tjunction_idx + self._wire_idx)
+        return ('EDGE', self._tjunction_idx + self._wire())
 
 
 class Poles(BaseCheck):
