@@ -660,6 +660,121 @@ def st_core_parity():
     return f"{objects} objects, {compared} rule comparisons"
 
 
+def st_incremental_parity():
+    """Stage-3: the incremental runner must reproduce the full evaluation.
+
+    Cold pass (empty cache) and warm pass (every record present) are compared
+    rule by rule against the core's plain run_checks and against the addon's
+    own checkers on every tracked object.  The warm pass must be a total hit
+    and the cache file must actually appear on disk."""
+    import shutil
+    adapter = importlib.import_module(MOD + ".core_adapter")
+    runner = importlib.import_module(MOD + ".incremental_runner")
+    sck = importlib.import_module(MOD + "._core")
+
+    enabled = {"triangles", "ngons", "zero_area", "poles", "boundary_edges",
+               "isolated_verts", "zero_length_edges", "face_aspect_ratio",
+               "lamina", "starlike", "missing_uvs", "duplicate_verts",
+               "non_manifold", "symmetry_x", "symmetry_y", "symmetry_z",
+               "duplicated_names", "trailing_numbers", "parent_geometry",
+               "uv_single_set", "uv_udim_bounds", "uv_micro_shell",
+               "uv_overlap", "uv_stretch", "uv_texel_density",
+               "uv_material_udim", "scale", "non_applied_transform",
+               "mesh_data_naming", "mat_suffix", "mat_numbering",
+               "uncentered_pivots", "sharp_edges"}
+    CHECKER_KEY = {"sharp_edges": "sharp_edges_not_hard"}
+
+    scene_names = {}
+    for o in bpy.context.scene.objects:
+        scene_names[o.name] = scene_names.get(o.name, 0) + 1
+
+    prev_env = os.environ.get(runner.ENV_DIR)
+    tmp = tempfile.mkdtemp(prefix="stukach_inc_smoke_")
+    os.environ[runner.ENV_DIR] = tmp
+    runner.reset()
+    try:
+        snaps, owners = {}, {}
+        for obj, mc_obj in list(MeshCheck.objects.items()):
+            try:
+                me = obj.data
+                name = obj.name
+            except ReferenceError:
+                continue
+            if me is None or getattr(me, "is_editmode", False):
+                continue
+            par = obj.parent
+            p_types = ["mesh"] if (par is not None and par.type == "MESH") else []
+            snaps[name] = adapter.build_snapshot(
+                me, node=name, parent_types=p_types,
+                scene={"short_names": scene_names},
+                world_matrix=tuple(c for row in obj.matrix_world for c in row),
+                local_matrix=tuple(c for row in obj.matrix_basis for c in row),
+                material_names=[s.material.name for s in obj.material_slots
+                                if s.material],
+                rotate_pivot=tuple(obj.matrix_world.translation),
+                custom_normal_driven=bool(
+                    getattr(me, "has_custom_normals", False)
+                    or any(m.show_viewport and "smooth by angle" in m.name.lower()
+                           for m in obj.modifiers)))
+            owners[name] = mc_obj
+        expect(len(snaps) >= 10,
+               f"incremental parity saw only {len(snaps)} objects")
+        census = runner.census_key(scene_names)
+
+        full = {n: {f.rule: f.count for f in sck.run_checks(s, enabled=enabled)}
+                for n, s in snaps.items()}
+        cold, cold_stats = {}, {}
+        for n, s in snaps.items():
+            st = {}
+            cold[n] = {f.rule: f.count for f in runner.run_object(
+                s, enabled=enabled, census=census, stats=st)}
+            cold_stats[n] = st
+        runner.commit()
+        warm, warm_stats = {}, {}
+        for n, s in snaps.items():
+            st = {}
+            warm[n] = {f.rule: f.count for f in runner.run_object(
+                s, enabled=enabled, census=census, stats=st)}
+            warm_stats[n] = st
+        runner.commit()
+
+        mismatches = []
+        for n in snaps:
+            if cold[n] != full[n]:
+                mismatches.append(f"{n}: cold != full")
+            if warm[n] != full[n]:
+                mismatches.append(f"{n}: warm != full")
+            mc_obj = owners[n]
+            for rule in sorted(enabled):
+                chk = mc_obj._checks.get(CHECKER_KEY.get(rule, rule))
+                addon_count = chk.count if chk is not None else 0
+                if addon_count != warm[n].get(rule, 0):
+                    mismatches.append(f"{n}.{rule}: addon {addon_count} "
+                                      f"vs incremental {warm[n].get(rule, 0)}")
+        expect(not mismatches,
+               "incremental parity mismatches:\n    "
+               + "\n    ".join(mismatches[:10]))
+        for n, st in cold_stats.items():
+            expect(st["hits"] + st["misses"] == len(enabled),
+                   f"{n}: cold pass covered {st['hits'] + st['misses']} rules")
+        for n, st in warm_stats.items():
+            expect(st["hits"] == len(enabled) and st["misses"] == 0,
+                   f"{n}: warm pass is not a total hit "
+                   f"({st['hits']}/{st['misses']})")
+        path = runner.path()
+        expect(path and os.path.getsize(path) > 0,
+               "cache file must exist after the run")
+        return (f"{len(snaps)} objects, {len(enabled)} rules, warm 100% hits, "
+                f"{os.path.getsize(path)} B on disk")
+    finally:
+        runner.reset()
+        if prev_env is None:
+            os.environ.pop(runner.ENV_DIR, None)
+        else:
+            os.environ[runner.ENV_DIR] = prev_env
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def st_next_issue_edit_mode():
     ob = bpy.data.objects["ngon_cube_geo"]
     bpy.context.view_layer.objects.active = ob
@@ -776,6 +891,7 @@ def main():
     step("z_fighting_inter", st_zfighting_inter)
     step("hierarchy_scan", st_hierarchy)
     step("core_parity", st_core_parity)
+    step("incremental_parity", st_incremental_parity)
     step("next_issue_edit_mode", st_next_issue_edit_mode)
     step("fix_wave", st_fix_wave)
     step("defects_fixed", st_defects_fixed)
