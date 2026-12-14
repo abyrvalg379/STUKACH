@@ -149,7 +149,7 @@ def cached_rule(rule_id, snap, **params):
     st = store()
     if st is None or rule_id not in _inc.RULE_GROUPS:
         return _inc.RULES[rule_id][1](snap, **params)
-    pkey = (rule_id, tuple(sorted(params.items())))
+    pkey = (rule_id, _inc._jsonable(params))
     keys_memo = _snap_memo(snap)["keys"]
     key = keys_memo.get(pkey)
     if key is None:
