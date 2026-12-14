@@ -888,7 +888,7 @@ def _tile_shell_flags(u, v, isl, inv, shell_thr, compute_min,
 
 def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
                            tile_px: int = 8, max_polys: int = 50_000,
-                           max_uv_verts: int = 200_000):
+                           max_uv_verts: int = 200_000, islands=None):
     """Cross-object UV padding over a batch of snapshots (scene scope).
 
     Returns (findings, tile_stats):
@@ -905,7 +905,13 @@ def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
     findings = {}
     participants = {}   # owner → (island_points, island_tiles)
     for owner, snap in snaps.items():
-        pts, tiles = _island_uv_points(snap, max_polys, max_uv_verts)
+        if islands is not None and owner in islands:
+            # pre-extracted corners (incremental run): same contract as
+            # _island_uv_points — ("too_many_polys", None), (None, None) or
+            # (points, tiles)
+            pts, tiles = islands[owner]
+        else:
+            pts, tiles = _island_uv_points(snap, max_polys, max_uv_verts)
         if pts == "too_many_polys":
             findings[owner] = Finding(
                 "uv_padding", "INFO", 0, owner=owner,
@@ -1053,10 +1059,11 @@ def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
 
 def check_uv_padding_batch(snaps, tex_size: int = 4096, shell_px: int = 16,
                            tile_px: int = 8, max_polys: int = 50_000,
-                           max_uv_verts: int = 200_000):
-    """UV islands closer than shell_px to another island, or tile_px to a
+                           max_uv_verts: int = 200_000, islands=None):
+    """UV islands closer than shell_px to another island, or tile_px to the
     UDIM tile border (scene scope: one evaluation over a snapshot batch,
-    findings carry owner)."""
+    findings carry owner).  *islands* may carry pre-extracted corners per
+    owner — see :func:`check_uv_padding_scene`."""
     findings, _ = check_uv_padding_scene(snaps, tex_size, shell_px, tile_px,
-                                         max_polys, max_uv_verts)
+                                         max_polys, max_uv_verts, islands)
     return [f for f in findings.values() if f.count > 0]

@@ -98,3 +98,29 @@ def run_object(snap, enabled=None, params=None, *, census=None, stats=None):
     plain full evaluation — the caller never needs a second code path."""
     return _inc.run_checks_incremental(snap, enabled, params, store(),
                                        census=census, stats=stats)
+
+
+def scene_inputs(snaps, rule_id, compute, guards=()):
+    """{owner: input} for one scene rule, served from the cache when possible.
+
+    *compute(snap)* must return exactly what the rule's own extractor returns
+    (``_island_uv_points`` for uv_padding, ``_face_world_data`` for
+    z_fighting_inter), so a cache hit is indistinguishable from extraction.
+    The verdict itself is never cached: the caller always runs the batch over
+    the current object set."""
+    st = store()
+    if st is None:
+        return {owner: compute(snap) for owner, snap in snaps.items()}
+    ruleset = _inc.scene_ruleset()
+    out = {}
+    for owner, snap in snaps.items():
+        key = _inc.scene_input_key(snap, rule_id, ruleset, guards)
+        blob = st.get(key)
+        if blob is None:
+            value = compute(snap)
+            st.put(key, _inc.encode_scene_input(rule_id, value))
+        else:
+            value = _inc.decode_scene_input(rule_id, blob)
+        out[owner] = value
+    commit()
+    return out

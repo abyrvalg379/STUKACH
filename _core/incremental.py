@@ -373,6 +373,69 @@ def rules_in_group(group: str) -> Tuple[str, ...]:
     return tuple(sorted(r for r, gs in RULE_GROUPS.items() if group in gs))
 
 
+# ── scene-rule inputs ───────────────────────────────────────────────────────
+# Padding and inter-object Z-fighting verdicts are recomputed every run; only
+# their per-object extraction is cached.  A cached input must mean exactly what
+# the extractor returned, so the payloads keep the sentinels of the extractors.
+
+def encode_scene_input(rule_id: str, value) -> bytes:
+    """Serialise one per-object scene-rule input (see SCENE_INPUTS)."""
+    import io
+    buf = io.BytesIO()
+    if rule_id == "uv_padding":
+        pts, tiles = value
+        if pts == "too_many_polys":
+            mode, rows = 1, []
+        elif pts is None:
+            mode, rows = 2, []
+        else:
+            mode = 0
+            rows = [np.asarray(p, dtype=np.float64).reshape(-1, 2) for p in pts]
+        counts = np.asarray([r.shape[0] for r in rows], dtype=np.int64)
+        flat = (np.concatenate(rows) if rows
+                else np.zeros((0, 2), dtype=np.float64))
+        np.savez(buf, mode=np.asarray([mode], dtype=np.int64), counts=counts,
+                 flat=flat,
+                 tiles=np.asarray(tiles or [], dtype=np.int64).reshape(-1, 2))
+    elif rule_id == "z_fighting_inter":
+        fid, normals, centroids = value
+        np.savez(buf, fid=np.asarray(fid, dtype=np.int64),
+                 normals=np.asarray(normals, dtype=np.float64).reshape(-1, 3),
+                 centroids=np.asarray(centroids,
+                                      dtype=np.float64).reshape(-1, 3))
+    else:                                    # pragma: no cover - defensive
+        raise ValueError("unknown scene rule: %r" % (rule_id,))
+    return buf.getvalue()
+
+
+def decode_scene_input(rule_id: str, blob: bytes):
+    """Inverse of :func:`encode_scene_input` — same shape as the extractor's."""
+    import io
+    data = np.load(io.BytesIO(blob), allow_pickle=False)
+    if rule_id == "uv_padding":
+        mode = int(data["mode"][0])
+        if mode == 1:
+            return "too_many_polys", None
+        if mode == 2:
+            return None, None
+        counts = data["counts"]
+        flat = data["flat"]
+        offsets = np.concatenate([[0], np.cumsum(counts)])
+        pts = [flat[offsets[i]:offsets[i + 1]] for i in range(len(counts))]
+        tiles = [tuple(int(x) for x in row) for row in data["tiles"]]
+        return pts, tiles
+    if rule_id == "z_fighting_inter":
+        return data["fid"], data["normals"], data["centroids"]
+    raise ValueError("unknown scene rule: %r" % (rule_id,))  # pragma: no cover
+
+
+def scene_ruleset() -> str:
+    """Ruleset digest for scene-rule inputs.  Deliberately independent of the
+    batch thresholds (shell_px, normal_dot, texture size): they filter the
+    batch, they do not change the extracted input."""
+    return ruleset_id(enabled=sorted(SCENE_INPUTS))
+
+
 # ── records + incremental runner ────────────────────────────────────────────
 # A record holds one rule result for one object: count, element indices and
 # the metric string.  Severity is never stored — the registry stays the single

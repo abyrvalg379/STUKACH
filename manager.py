@@ -1131,8 +1131,17 @@ class MeshCheck:
         try:
             snaps = {name: mc_obj.core_snapshot()
                      for name, (_o, mc_obj, _c) in targets.items()}
+            zf_inputs = None
+            try:
+                from . import incremental_runner as _ir
+                if _ir.store() is not None:
+                    zf_inputs = _ir.scene_inputs(
+                        snaps, "z_fighting_inter", _sck_zf._face_world_data)
+            except Exception as e:
+                alog(f"[AssetChecker] Z-fighting input cache error: {e}")
+                zf_inputs = None
             _findings, pairs = _sck_zf.check_z_fighting_inter_scene(
-                snaps, threshold=0.0001 / sl)
+                snaps, threshold=0.0001 / sl, face_data=zf_inputs)
         except Exception as e:
             alog(f"[AssetChecker] Inter-object Z-fighting error: {e}")
             return
@@ -1235,9 +1244,21 @@ class MeshCheck:
         except Exception as e:
             alog(f"[AssetChecker] UV padding snapshot error: {e}")
             return
+        islands = None
+        try:
+            from . import incremental_runner as _ir
+            if _ir.store() is not None:
+                islands = _ir.scene_inputs(
+                    snaps, "uv_padding",
+                    lambda s: _sck_uv._island_uv_points(s, 50_000, 200_000),
+                    guards=(50_000, 200_000))
+        except Exception as e:
+            alog(f"[AssetChecker] UV padding input cache error: {e}")
+            islands = None
         try:
             findings, tile_stats = _sck_uv.check_uv_padding_scene(
-                snaps, tex_size=tex_size, shell_px=shell_px, tile_px=tile_px)
+                snaps, tex_size=tex_size, shell_px=shell_px, tile_px=tile_px,
+                islands=islands)
         except Exception as e:
             alog(f"[AssetChecker] Global UV padding error: {e}")
             return

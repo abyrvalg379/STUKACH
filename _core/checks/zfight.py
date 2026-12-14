@@ -77,7 +77,8 @@ def _face_world_data(snap: MeshSnapshot):
 
 def check_z_fighting_inter_scene(snaps, threshold: float = 0.0001,
                                  normal_dot: float = 0.99,
-                                 max_total_faces: int = 500_000):
+                                 max_total_faces: int = 500_000,
+                                 face_data=None):
     """Inter-object Z-fighting over a batch of snapshots (scene scope).
 
     Returns (findings, pairs):
@@ -102,7 +103,12 @@ def check_z_fighting_inter_scene(snaps, threshold: float = 0.0001,
     for owner, snap in snaps.items():
         if not snap.points or not snap.face_verts:
             continue   # name-only / synthetic snapshots carry no geometry
-        fid, normals, centroids = _face_world_data(snap)
+        if face_data is not None and owner in face_data:
+            # pre-computed world faces (incremental run); the caller keyed
+            # them on points+face_verts+world_matrix, so they cannot be stale
+            fid, normals, centroids = face_data[owner]
+        else:
+            fid, normals, centroids = _face_world_data(snap)
         if fid.size == 0:
             continue
         data[owner] = (fid, normals, centroids)
@@ -197,8 +203,9 @@ def check_z_fighting_inter_scene(snaps, threshold: float = 0.0001,
 
 def check_z_fighting_inter_batch(snaps, threshold: float = 0.0001,
                                  normal_dot: float = 0.99,
-                                 max_total_faces: int = 500_000):
+                                 max_total_faces: int = 500_000,
+                                 face_data=None):
     """Registry wrapper: findings only (run_scene_checks path)."""
     findings, _ = check_z_fighting_inter_scene(snaps, threshold, normal_dot,
-                                               max_total_faces)
+                                               max_total_faces, face_data)
     return list(findings.values())
