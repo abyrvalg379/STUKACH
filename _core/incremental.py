@@ -305,16 +305,52 @@ def ruleset_id(core_version: Optional[str] = None,
     return h.hexdigest()
 
 
-def group_key(snap: MeshSnapshot, group: str, ruleset: str) -> str:
-    """Content digest of one field group of *snap* under *ruleset*."""
-    fields = GROUPS[group]
+def _field_arrays(snap: MeshSnapshot, group: str) -> Dict[str, object]:
+    """One group's field values taken from a snapshot.  Ragged/UV fields are
+    pre-encoded exactly as the encoders build them, so the snapshot path and
+    the array path share one byte layout."""
+    out = {}
+    for name, kind in GROUPS[group]:
+        value = getattr(snap, name)
+        if kind == "ints_ragged":
+            out[name] = _ints_ragged(value)
+        elif kind == "optfloats":
+            out[name] = _optfloats(value)
+        else:
+            out[name] = value
+    return out
+
+
+def group_key_arrays(group: str, ruleset: str, arrays: Dict[str, object]) -> str:
+    """Content digest from pre-extracted field values (numpy allowed).
+
+    Produces exactly the bytes of :func:`group_key`, so a DCC adapter can hash
+    raw arrays (foreach_get output) without building a snapshot first — the
+    prerequisite for skipping the snapshot when a record hits.  Ragged fields
+    arrive as ``(counts, flat)`` and UV fields as ``(present, values)``, which
+    is what :func:`_field_arrays` returns."""
     h = hashlib.blake2b(digest_size=_DIGEST_SIZE)
     _feed(h, "schema", str(SCHEMA).encode("ascii"))
     _feed(h, "ruleset", ruleset.encode("ascii"))
     _feed(h, "group", group.encode("ascii"))
-    for name, kind in fields:
-        _encode(h, kind, getattr(snap, name))
+    for name, kind in GROUPS[group]:
+        value = arrays[name]
+        if kind == "ints_ragged":
+            counts, flat = value
+            _feed(h, "counts", np.ascontiguousarray(counts, dtype=np.int64))
+            _feed(h, "v", np.ascontiguousarray(flat, dtype=np.int64))
+        elif kind == "optfloats":
+            present, vals = value
+            _feed(h, "p", np.ascontiguousarray(present, dtype=bool))
+            _feed(h, "v", _norm(np.asarray(vals, dtype=np.float64)))
+        else:
+            _encode(h, kind, value)
     return h.hexdigest()
+
+
+def group_key(snap: MeshSnapshot, group: str, ruleset: str) -> str:
+    """Content digest of one field group of *snap* under *ruleset*."""
+    return group_key_arrays(group, ruleset, _field_arrays(snap, group))
 
 
 def census_key(short_names: Optional[Dict[str, int]]) -> str:
