@@ -10,7 +10,7 @@
 
 *English documentation: [README.md](README.md)*
 
-**Blender 4.2+ (протестировано на 5.3) · v1.9.1 · Автор: Maksim Kovalev**
+**Blender 4.2+ (протестировано на 5.3) · v1.9.2 · Автор: Maksim Kovalev**
 
 **Демо:** [STUKACH_demo.mp4](https://github.com/abyrvalg379/STUKACH/releases/latest/download/STUKACH_demo.mp4) — полный прогон проверки на тестовом ассете: RUN, находки в панели, фиксы по каждой (25 с).
 
