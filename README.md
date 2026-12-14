@@ -1,4 +1,4 @@
-﻿# STUKACH
+# STUKACH
 
 ![STUKACH](screenshots/stukach_cover.png)
 

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """stukach_core — DCC-free mesh validation core.
 
 Pure Python (+ numpy where noted). No maya.cmds, no bpy.
