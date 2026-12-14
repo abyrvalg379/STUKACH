@@ -2,6 +2,7 @@
 import bpy
 
 from . import _core as _sck_core   # vendored DCC-free core (stage 2)
+from . import incremental_runner as _ir  # content-keyed result cache
 import bmesh
 import math
 import mathutils
@@ -795,7 +796,7 @@ class NonManifold(BaseCheck):
     def set_datas(self):
         snap = self._parent.core_snapshot()
 
-        finding = _sck_core.topology.check_non_manifold(snap)
+        finding = _ir.cached_rule("non_manifold", snap)
         # wire edges (conn == 0) are visualised, never counted — the core
         # finding carries only the counted T-junctions, wire comes from the
         # snapshot's connectivity (one int pass)
@@ -1482,7 +1483,7 @@ class UVOverlapCheck(BaseCheck):
     def set_datas(self):
         self._overlap_tri_uvs.clear()
         self._count = 0
-        finding = _sck_core.uv.check_uv_overlap(self._parent.core_snapshot())
+        finding = _ir.cached_rule("uv_overlap", self._parent.core_snapshot())
         self._count = finding.count if finding is not None else 0
         if finding is None:
             return
@@ -1553,7 +1554,7 @@ class UVMicroShellCheck(BaseCheck):
 
     def set_datas(self):
         self._micro_tri_uvs.clear()
-        finding = _sck_core.uv.check_uv_micro_shell(self._parent.core_snapshot())
+        finding = _ir.cached_rule("uv_micro_shell", self._parent.core_snapshot())
         self._count = finding.count if finding is not None else 0
         if finding is None:
             return
@@ -1645,8 +1646,8 @@ class UVTexelDensity(BaseCheck):
         except Exception:
             unit_scale = 1.0
 
-        finding = _sck_core.uv.check_uv_texel_density(
-            self._parent.core_snapshot(),
+        finding = _ir.cached_rule(
+            "uv_texel_density", self._parent.core_snapshot(),
             tex_size=tex_size, target_td=target_td,
             tolerance=tolerance, unit_scale=unit_scale)
         if finding is None:
@@ -1696,8 +1697,8 @@ class UVStretch(BaseCheck):
         except Exception:
             threshold = _UV_STRETCH_DEFAULT_THRESHOLD
 
-        finding = _sck_core.uv.check_uv_stretch(
-            self._parent.core_snapshot(), threshold=threshold)
+        finding = _ir.cached_rule(
+            "uv_stretch", self._parent.core_snapshot(), threshold=threshold)
         self._count = finding.count if finding is not None else 0
         if finding is None or self._count == 0:
             return
@@ -1893,7 +1894,7 @@ class UVUDIMBounds(BaseCheck):
     def set_datas(self):
         self._bad_tri_uvs.clear()
         self._count = 0
-        finding = _sck_core.uv.check_uv_udim_bounds(self._parent.core_snapshot())
+        finding = _ir.cached_rule("uv_udim_bounds", self._parent.core_snapshot())
         self._count = finding.count if finding is not None else 0
         if finding is None:
             return
@@ -1964,8 +1965,8 @@ class UVMaterialUDIM(BaseCheck):
         self._bad_face_indices = []
         self._minority_uv_tris = []
 
-        finding = _sck_core.uv.check_uv_material_udim(
-            self._parent.core_snapshot())
+        finding = _ir.cached_rule(
+            "uv_material_udim", self._parent.core_snapshot())
         if finding is None:
             return
         self._count = finding.count
@@ -2270,8 +2271,9 @@ class DuplicateVertices(BaseCheck):
     def set_datas(self):
         # Detection lives in the vendored core (numpy grid, find_doubles
         # semantics, same-shell filter) — read through the shared snapshot.
-        finding = _sck_core.topology.check_duplicate_verts(
-            self._parent.core_snapshot(), self._MERGE_DIST)
+        finding = _ir.cached_rule(
+            "duplicate_verts", self._parent.core_snapshot(),
+            merge_dist=self._MERGE_DIST)
         if finding is None:
             self._dup_idx = []
         else:
@@ -2880,7 +2882,7 @@ class Lamina(_EdgeOverlay, _FanFaceOverlay, BaseCheck):
     def set_datas(self):
         snap = self._parent.core_snapshot()
 
-        finding = _sck_core.topology.check_lamina(snap)
+        finding = _ir.cached_rule("lamina", snap)
         if finding is None:
             self._faces_idx = []
             self._edges_idx = []
@@ -2968,8 +2970,8 @@ class SharpEdgesNotHard(_EdgeOverlay, BaseCheck):
             bevel_ratio = float(prefs.sharp_bevel_width) / 100.0
         except Exception:
             pass
-        finding = _sck_core.surface.check_sharp_edges(
-            self._parent.core_snapshot(),
+        finding = _ir.cached_rule(
+            "sharp_edges", self._parent.core_snapshot(),
             threshold_deg=threshold_deg, bevel_ratio=bevel_ratio)
         if finding is None:
             self._count = 0
@@ -2999,7 +3001,7 @@ class Starlike(_EdgeOverlay, _FanFaceOverlay, BaseCheck):
     def set_datas(self):
         snap = self._parent.core_snapshot()
 
-        finding = _sck_core.topology.check_starlike(snap)
+        finding = _ir.cached_rule("starlike", snap)
         if finding is None:
             self._faces_idx = []
             self._edges_idx = []

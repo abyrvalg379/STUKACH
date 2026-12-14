@@ -23,6 +23,7 @@ ENV_DIR = "STUKACH_CACHE_DIR"
 
 _store = None
 _path = None
+_RULE_STATS = {"hits": 0, "misses": 0}
 
 
 def cache_dir():
@@ -108,6 +109,80 @@ def run_object(snap, enabled=None, params=None, *, census=None, stats=None):
     plain full evaluation — the caller never needs a second code path."""
     return _inc.run_checks_incremental(snap, enabled, params, store(),
                                        census=census, stats=stats)
+
+
+def _snap_memo(snap):
+    """Per-snapshot key memo.  A snapshot is rebuilt every update cycle, so
+    the memo dies with the cycle — exactly the lifetime a key has."""
+    memo = getattr(snap, "_inc_memo", None)
+    if memo is None:
+        memo = {"groups": {}, "keys": {}}
+        try:
+            snap._inc_memo = memo
+        except Exception:
+            return {"groups": {}, "keys": {}}
+    return memo
+
+
+def _group_keys(snap, ruleset, groups):
+    memo = _snap_memo(snap)["groups"]
+    out = {}
+    for g in groups:
+        mk = (ruleset, g)
+        key = memo.get(mk)
+        if key is None:
+            key = _inc.group_key(snap, g, ruleset)
+            memo[mk] = key
+        out[g] = key
+    return out
+
+
+def cached_rule(rule_id, snap, **params):
+    """One core rule through the store; the Finding is identical either way.
+
+    The ruleset digest carries this rule id and its params, so changing a
+    threshold misses the record instead of reusing the old verdict.  Clean
+    results are cached too (a clean rule would otherwise miss forever).
+
+    Keys are memoised on the snapshot: the sharing rules (geom is read by a
+    dozen of them) hash their group once per cycle, not once per call."""
+    st = store()
+    if st is None or rule_id not in _inc.RULE_GROUPS:
+        return _inc.RULES[rule_id][1](snap, **params)
+    pkey = (rule_id, tuple(sorted(params.items())))
+    keys_memo = _snap_memo(snap)["keys"]
+    key = keys_memo.get(pkey)
+    if key is None:
+        ruleset = _inc.ruleset_id(enabled=[rule_id], params={rule_id: params})
+        groups = _group_keys(snap, ruleset, _inc.RULE_GROUPS[rule_id])
+        census = None
+        if rule_id in _inc.CENSUS_RULES:
+            census = _inc.census_key((snap.scene or {}).get("short_names"))
+        key = _inc.record_key(groups, rule_id, census)
+        keys_memo[pkey] = key
+    blob = st.get(key)
+    if blob is None:
+        finding = _inc.RULES[rule_id][1](snap, **params)
+        st.put(key, _inc.encode_finding(finding))
+        _RULE_STATS["misses"] += 1
+    else:
+        finding = _inc.decode_finding(blob)
+        _RULE_STATS["hits"] += 1
+    return finding
+    blob = st.get(key)
+    if blob is None:
+        finding = _inc.RULES[rule_id][1](snap, **params)
+        st.put(key, _inc.encode_finding(finding))
+        _RULE_STATS["misses"] += 1
+    else:
+        finding = _inc.decode_finding(blob)
+        _RULE_STATS["hits"] += 1
+    return finding
+
+
+def rule_stats():
+    """Per-process hit/miss counters of :func:`cached_rule`."""
+    return dict(_RULE_STATS)
 
 
 def scene_inputs(snaps, rule_id, compute, guards=(), prime=None):
