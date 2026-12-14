@@ -1314,20 +1314,32 @@ class MeshCheck:
             except Exception as e:
                 alog(f"[AssetChecker] Global UV padding error: {e}")
 
-        # Sync the outliner quarantine collection after naming check
-        if name == "obj_naming":
-            try:
-                from .naming import NamingMarker
-                mc = bpy.context.window_manager.mesh_check_props
-                if getattr(mc, "obj_naming", False):
-                    problem_objs = [
-                        obj for obj, mc_obj in cls.objects.items()
-                        if mc_obj._checks.get("obj_naming")
-                        and mc_obj._checks["obj_naming"].count > 0
-                    ]
-                    NamingMarker.update(problem_objs)
-            except Exception as e:
-                alog(f"[AssetChecker] NamingMarker update error: {e}")
+        # Sync the outliner quarantine collection after ANY refresh, not only
+        # after a naming refresh: a fix must be able to take the mesh out of
+        # _ac_issues, otherwise a fixed object stayed quarantined until the
+        # next obj_naming pass.  The naming result of the fixed object is
+        # re-read here because only its own check was recomputed above.
+        try:
+            from .naming import NamingMarker
+            mc = bpy.context.window_manager.mesh_check_props
+            if getattr(mc, "obj_naming", False):
+                if name != "obj_naming":
+                    for mc_obj in cls.objects.values():
+                        naming_chk = mc_obj._checks.get("obj_naming")
+                        if naming_chk is None:
+                            continue
+                        try:
+                            naming_chk.set_datas()
+                        except Exception:
+                            pass
+                problem_objs = [
+                    obj for obj, mc_obj in cls.objects.items()
+                    if mc_obj._checks.get("obj_naming")
+                    and mc_obj._checks["obj_naming"].count > 0
+                ]
+                NamingMarker.update(problem_objs)
+        except Exception as e:
+            alog(f"[AssetChecker] NamingMarker update error: {e}")
 
     @staticmethod
     def callback(scene):

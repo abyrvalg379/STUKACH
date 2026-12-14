@@ -1502,33 +1502,50 @@ class UVOverlapCheck(BaseCheck):
     def __init__(self, parent):
         super().__init__(parent)
         self._overlap_tri_uvs: List = []
+        self._bad_faces: set = set()      # flagged faces, the lazy visual source
+        self._visual_key = None           # snapshot stamp the visuals were built for
 
-    def set_datas(self):
-        self._overlap_tri_uvs.clear()
-        self._count = 0
-        finding = _ir.cached_rule("uv_overlap", self._parent.core_snapshot())
-        self._count = finding.count if finding is not None else 0
-        if finding is None:
+    def _ensure_visuals(self):
+        """UV fans of the flagged polys — built on the first overlay draw.
+
+        The validation pass only needs the count; fan-triangulating the flagged
+        contours for every object cost more than the cached rule itself."""
+        snap = self._parent.core_snapshot()
+        key = (id(snap), len(self._bad_faces))
+        if self._visual_key == key:
             return
-        # visuals: fan-triangulate the flagged polys' UV contours
-        # (detection lives in the core)
-        bad = {i for (t, i) in finding.elements if t == "face"}
+        self._visual_key = key
+        self._overlap_tri_uvs = []
+        if not self._bad_faces:
+            return
         bm = self._parent.bm_object
         uv_layer = bm.loops.layers.uv.active
         if not uv_layer:
             return
         bm.faces.ensure_lookup_table()
-        for fi in sorted(bad):
+        for fi in sorted(self._bad_faces):
             if fi >= len(bm.faces):
                 continue
             uvs = [(l[uv_layer].uv.x, l[uv_layer].uv.y)
                    for l in bm.faces[fi].loops]
             for i in range(1, len(uvs) - 1):
                 self._overlap_tri_uvs.append((uvs[0], uvs[i], uvs[i + 1]))
+
+    def set_datas(self):
+        self._overlap_tri_uvs = []
+        self._bad_faces = set()
+        self._visual_key = None
+        self._count = 0
+        finding = _ir.cached_rule("uv_overlap", self._parent.core_snapshot())
+        self._count = finding.count if finding is not None else 0
+        if finding is not None:
+            self._bad_faces = {i for (t, i) in finding.elements
+                               if t == "face"}
     def get_edges(self, offset: float):
         return ()
 
     def get_uv_faces(self) -> Tuple:
+        self._ensure_visuals()
         if not self._overlap_tri_uvs:
             return (), []
         coords = []
@@ -1540,6 +1557,7 @@ class UVOverlapCheck(BaseCheck):
         return tuple(coords), indices
 
     def get_uv_edges(self) -> Tuple:
+        self._ensure_visuals()
         if not self._overlap_tri_uvs:
             return ()
         coords = []
