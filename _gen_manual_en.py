@@ -215,7 +215,7 @@ add_table(doc, [
      'accidental run over the whole scene.'],
 ], [3.5, 15.5])
 
-h2(doc, '4.4 The Pipeline Checks block')
+h2(doc, '4.4 The All Checks block')
 p(doc, 'Checks are enabled here and the overlay look is configured. Categories collapse; '
        'every category has a master enable switch. Next to a check name - a colored swatch '
        '(the overlay color) and the finding counter after a run.')
@@ -536,7 +536,7 @@ add_table(doc, [
      'duplicate verts, poles, symmetry'],
 ], [2.8, 9.4, 6.8])
 for b in [
-    'X-Ray (a button in Pipeline Checks): off - the mesh walls occlude the far-side markers; '
+    'X-Ray (a button in All Checks): off - the mesh walls occlude the far-side markers; '
     'on (default) - the markers show through everything. The stock viewport xray forces '
     'see-through.',
     'Face Offset / Point Offset - the marker offset from the surface, when the overlay '
@@ -760,10 +760,10 @@ add_table(doc, [
     ('An object does not appear in Objects', 'It is outside the validation scope: the first '
      'RUN takes Selected. Widen to Scene/Collection. A search filter or Issues-only is on - '
      'check the "N / M" header.'),
-    ['The overlay shows through the mesh', 'That is the X-Ray button in Pipeline Checks '
+    ['The overlay shows through the mesh', 'That is the X-Ray button in All Checks '
      '(v1.7.5): turn it off and the walls will hide the far-side markers. An enabled Alt+Z '
      '(viewport xray) also forces the overlay to be transparent.'],
-    ['Overlay markers flicker with the geometry', 'Raise Face/Point Offset in Pipeline Checks.'],
+    ['Overlay markers flicker with the geometry', 'Raise Face/Point Offset in All Checks.'],
     ['A finding seems false', 'Check the check threshold in Preferences; ignore it precisely '
      '(Ign on the object, X on a hierarchy rule). If it is systematically false - attach '
      'Debug Info and write the author.'],
