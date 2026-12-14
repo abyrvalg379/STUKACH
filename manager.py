@@ -399,10 +399,12 @@ class MeshCheckObject:
             if _dt >= self._SLOW_CHECK_WARN:
                 alog(f"[AssetChecker] SLOW check: {name} on {self._object.name} {_dt:.2f}s")
 
-        # Re-run global padding after this object's UV data is refreshed
+        # Re-run global padding after this object's UV data is refreshed.
+        # Batched: while the validation queue is draining the pass is deferred
+        # to the end of the cycle (one scene pass instead of one per object).
         if ran_uv_padding:
             try:
-                MeshCheck._run_global_uv_padding()
+                MeshCheck._request_global_uv_padding()
             except Exception as e:
                 alog(f"[AssetChecker] Global UV padding (live) error: {e}")
 
@@ -919,6 +921,7 @@ class MeshCheck:
         cls._live_dirty.clear()
         cls._live_repopulate = False
         cls._inter_zf_pending = False
+        cls._padding_pending = False
         cls._validation_queue.clear()
         cls._next_issue_ptr = 0
         MeshCheckGPU._batch_cache.clear()
@@ -957,7 +960,7 @@ class MeshCheck:
         except Exception as e:
             alog(f"[AssetChecker] Inter-object Z-fighting error: {e}")
         try:
-            cls._run_global_uv_padding()
+            cls._request_global_uv_padding()
         except Exception as e:
             alog(f"[AssetChecker] Global UV padding error: {e}")
 
@@ -987,7 +990,7 @@ class MeshCheck:
         except Exception as e:
             alog(f"[AssetChecker] Inter-object Z-fighting error: {e}")
         try:
-            cls._run_global_uv_padding()
+            cls._request_global_uv_padding()
         except Exception as e:
             alog(f"[AssetChecker] Global UV padding error: {e}")
 
@@ -1140,6 +1143,53 @@ class MeshCheck:
             _obj, _mc_obj, chk = entry
             chk.add_inter_results(set(faces), other)
 
+    _padding_pending: bool = False
+
+    @classmethod
+    def _request_global_uv_padding(cls) -> None:
+        """Schedule the scene padding pass.
+
+        During a progressive RUN the queue is non-empty: defer to the end of
+        the cycle so the cross-object pass runs once, not once per object.
+        With an empty queue (live edit / single object) it runs immediately."""
+        cls._padding_pending = True
+        if not cls._validation_queue:
+            cls._flush_global_uv_padding()
+
+    _padding_written: set = set()
+
+    @classmethod
+    def _ensure_global_uv_padding(cls) -> None:
+        """End-of-cycle hook: run the scene pass when the tracked set changed
+        since the last pass (objects added after an earlier flush)."""
+        try:
+            names = {o.name for o in cls.objects}
+        except Exception:
+            return
+        if names - cls._padding_written:
+            cls._padding_pending = True
+        cls._flush_global_uv_padding()
+
+    @classmethod
+    def _flush_global_uv_padding(cls) -> None:
+        if not cls._padding_pending:
+            return
+        cls._padding_pending = False
+        cls._run_global_uv_padding()
+        # Objects added while the cycle was draining (hidden ones arrive via a
+        # later repopulate) were not in the pass: schedule one follow-up.
+        try:
+            missing = {o.name for o in cls.objects} - cls._padding_written
+        except Exception:
+            missing = set()
+        if missing:
+            cls._padding_pending = True
+            try:
+                bpy.app.timers.register(cls._flush_global_uv_padding,
+                                        first_interval=0.2)
+            except Exception:
+                cls._padding_pending = False
+
     @classmethod
     def _run_global_uv_padding(cls) -> None:
         """Cross-object UV padding — scene-scope rule of the vendored core.
@@ -1193,6 +1243,7 @@ class MeshCheck:
             return
         for obj, _mc_obj, chk in targets:
             chk.write_core_results(findings.get(obj.name), snaps.get(obj.name))
+        cls._padding_written = {obj.name for obj, _m, _c in targets}
         _uv_padding_tile_stats.clear()
         _uv_padding_tile_stats.update(tile_stats)
 
@@ -1507,6 +1558,10 @@ class MeshCheck:
                     cls._run_inter_object_z_fighting()
                 except Exception as e:
                     alog(f"[AssetChecker] post-validation inter z-fighting: {e}")
+                try:
+                    cls._ensure_global_uv_padding()
+                except Exception as e:
+                    alog(f"[AssetChecker] post-validation uv padding: {e}")
                 # Completion report in the status bar, auto-clears after ~4s
                 try:
                     from .properties import category_enabled

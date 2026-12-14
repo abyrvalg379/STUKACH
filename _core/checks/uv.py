@@ -674,10 +674,16 @@ def _island_uv_points(snap: MeshSnapshot, max_polys: int, max_uv_verts: int):
     Returns ("too_many_polys", None) over the poly guard, (None, None) when
     the snapshot has no usable UVs or exceeds max_uv_verts."""
     from math import floor, isfinite
+    key = (max_polys, max_uv_verts)
+    cached = getattr(snap, "_pad_islands", None)
+    if cached is not None and cached[0] == key:
+        return cached[1]
     p2i = uv_islands(snap)
     if p2i is None or not snap.face_verts:
+        snap._pad_islands = (key, (None, None))
         return None, None
     if len(snap.face_verts) > max_polys:
+        snap._pad_islands = (key, ("too_many_polys", None))
         return "too_many_polys", None
     n_islands = max(p2i) + 1
     island_uvs = [[] for _ in range(n_islands)]
@@ -697,10 +703,12 @@ def _island_uv_points(snap: MeshSnapshot, max_polys: int, max_uv_verts: int):
             votes = island_votes[isl]
             votes[tile] = votes.get(tile, 0) + 1
     if total == 0 or total > max_uv_verts:
+        snap._pad_islands = (key, (None, None))
         return None, None
     island_tile = [max(v, key=v.get) if v else (0, 0) for v in island_votes]
     pts = [p for p in island_uvs if p]
     tiles = [t for p, t in zip(island_uvs, island_tile) if p]
+    snap._pad_islands = (key, (pts, tiles))
     return pts, tiles
 
 

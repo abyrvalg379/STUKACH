@@ -81,6 +81,11 @@ class MeshSnapshot:
     _uv_islands: Optional[List[int]] = field(
         default=None, init=False, repr=False, compare=False)
 
+    # _island_uv_points() memo: uv_padding asks for the same per-object island
+    # corners on every scene pass — compute once per snapshot.
+    _pad_islands: Optional[tuple] = field(
+        default=None, init=False, repr=False, compare=False)
+
     def vert_edges(self) -> Dict[int, List[int]]:
         """vert → [edge, ...]"""
         if self._vert_edges is None:
