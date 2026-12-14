@@ -100,14 +100,18 @@ def run_object(snap, enabled=None, params=None, *, census=None, stats=None):
                                        census=census, stats=stats)
 
 
-def scene_inputs(snaps, rule_id, compute, guards=()):
+def scene_inputs(snaps, rule_id, compute, guards=(), prime=None):
     """{owner: input} for one scene rule, served from the cache when possible.
 
     *compute(snap)* must return exactly what the rule's own extractor returns
     (``_island_uv_points`` for uv_padding, ``_face_world_data`` for
     z_fighting_inter), so a cache hit is indistinguishable from extraction.
     The verdict itself is never cached: the caller always runs the batch over
-    the current object set."""
+    the current object set.
+
+    *prime(owner, snap, value)* runs on a store hit so the snapshot's own memo
+    can be filled: reading the memo is cheaper than decoding the store, and a
+    session usually runs several passes over the same snapshots."""
     st = store()
     if st is None:
         return {owner: compute(snap) for owner, snap in snaps.items()}
@@ -121,6 +125,11 @@ def scene_inputs(snaps, rule_id, compute, guards=()):
             st.put(key, _inc.encode_scene_input(rule_id, value))
         else:
             value = _inc.decode_scene_input(rule_id, blob)
+            if prime is not None:
+                try:
+                    prime(owner, snap, value)
+                except Exception:
+                    pass
         out[owner] = value
     commit()
     return out

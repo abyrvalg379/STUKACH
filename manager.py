@@ -1251,7 +1251,9 @@ class MeshCheck:
                 islands = _ir.scene_inputs(
                     snaps, "uv_padding",
                     lambda s: _sck_uv._island_uv_points(s, 50_000, 200_000),
-                    guards=(50_000, 200_000))
+                    guards=(50_000, 200_000),
+                    prime=lambda _owner, snap, value: setattr(
+                        snap, "_pad_islands", ((50_000, 200_000), value)))
         except Exception as e:
             alog(f"[AssetChecker] UV padding input cache error: {e}")
             islands = None
