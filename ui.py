@@ -1305,7 +1305,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
         box = layout.box()
         chk_head = box.row(align=True)
-        chk_head.label(text="Pipeline Checks:", icon="FILE_TEXT")
+        chk_head.label(text="All Checks", icon="FILE_TEXT")
         _all_checks = [c for _grp in CHECK_CATEGORIES.values() for c in _grp]
         _any_on = any(getattr(mc, c, False) for c in _all_checks
                       if hasattr(mc, c))
