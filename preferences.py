@@ -1,4 +1,5 @@
 # -*- coding:utf-8 -*-
+import time as _time
 import bpy
 from bpy.types import AddonPreferences, PropertyGroup
 from bpy.props import (FloatVectorProperty, FloatProperty, StringProperty,
@@ -204,14 +205,12 @@ class ASSET_CHECKER_OT_hierarchy_layer_remove(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _viewport_style_updated(self, context):
-    """Redraw 3D viewports and the UV editor when a pipeline color changes.
+_REDRAW_DEADLINE = 0.0
+_REDRAW_TIMER_ON = False
 
-    The GPU draw handlers read colors from preferences on every redraw, but
-    Blender only tags the area whose button was edited.  Without this callback
-    the new picker value stays invisible in the viewport until an unrelated
-    event forces a full redraw.
-    """
+
+def _tag_viewport_redraw():
+    """Tag every 3D viewport and UV editor for redraw."""
     try:
         wm = bpy.context.window_manager
         windows = tuple(wm.windows) if wm else ()
@@ -223,7 +222,39 @@ def _viewport_style_updated(self, context):
             continue
         for area in screen.areas:
             if area.type in ('VIEW_3D', 'IMAGE_EDITOR'):
-                area.tag_redraw()
+                try:
+                    area.tag_redraw()
+                except Exception:
+                    pass
+
+
+def _redraw_tick():
+    """Keep tagging the viewports while a colour picker popup is open.
+
+    A single tag_redraw() from the RNA update callback is dropped while the
+    colour picker popup is modal — the viewport only repaints once the popup
+    closes.  Re-tagging on a short timer makes the overlay follow the picker
+    live while the wheel is being dragged.
+    """
+    global _REDRAW_TIMER_ON
+    _tag_viewport_redraw()
+    if _time.time() >= _REDRAW_DEADLINE:
+        _REDRAW_TIMER_ON = False
+        return None
+    return 0.05
+
+
+def _viewport_style_updated(self, context):
+    """Redraw 3D viewports and the UV editor when a pipeline colour changes."""
+    global _REDRAW_DEADLINE, _REDRAW_TIMER_ON
+    _tag_viewport_redraw()
+    _REDRAW_DEADLINE = _time.time() + 0.6
+    if not _REDRAW_TIMER_ON:
+        try:
+            bpy.app.timers.register(_redraw_tick, first_interval=0.05)
+            _REDRAW_TIMER_ON = True
+        except Exception:
+            _REDRAW_TIMER_ON = False
 
 
 def _uv_padding_settings_update(self, context):
