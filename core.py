@@ -2358,6 +2358,7 @@ class FaceAspectRatio(BaseCheck):
         super().__init__(parent)
         self._bad_face_indices: List[int] = []
         self._bad_edge_coords:  tuple = ()
+        self._edges_built: bool = False
 
     def set_datas(self):
         bm  = self._parent.bm_object
@@ -2395,25 +2396,42 @@ class FaceAspectRatio(BaseCheck):
             if ratio <= threshold:
                 continue
             bad_indices.append(face.index)
-            fn = face.normal
-            nx, ny, nz = fn.x * offset, fn.y * offset, fn.z * offset
-            for lp in loops:
-                p = wm @ lp.vert.co
-                raw_verts.append((p.x + nx, p.y + ny, p.z + nz))
 
-        # Build edge-pair list (4 edges per quad, each as two endpoint tuples)
-        pairs: list = []
-        for fi in range(len(bad_indices)):
-            b = fi * 4
-            for i in range(4):
-                pairs.append(raw_verts[b + i])
-                pairs.append(raw_verts[b + (i + 1) % 4])
-
+        # Overlay geometry (world-space edge pairs) is built on first draw —
+        # a RUN only needs the face indices.
         self._count             = len(bad_indices)
         self._bad_face_indices  = bad_indices
-        self._bad_edge_coords   = tuple(pairs)
+        self._bad_edge_coords   = ()
+        self._edges_built       = False
+
+    def _ensure_edges(self):
+        if self._edges_built:
+            return
+        self._edges_built = True
+        idx = self._bad_face_indices
+        if not idx:
+            return
+        bm  = self._parent.bm_object
+        obj = self._parent._object
+        wm  = obj.matrix_world
+        offset = _get_offset(0.03, obj)
+        bm.faces.ensure_lookup_table()
+        pairs: list = []
+        for fi in idx:
+            face = bm.faces[fi]
+            fn = face.normal
+            nx, ny, nz = fn.x * offset, fn.y * offset, fn.z * offset
+            pts = []
+            for lp in face.loops:
+                p = wm @ lp.vert.co
+                pts.append((p.x + nx, p.y + ny, p.z + nz))
+            for i in range(4):
+                pairs.append(pts[i])
+                pairs.append(pts[(i + 1) % 4])
+        self._bad_edge_coords = tuple(pairs)
 
     def get_edges(self, offset: float):
+        self._ensure_edges()
         return self._bad_edge_coords
 
     def get_points(self, offset: float):

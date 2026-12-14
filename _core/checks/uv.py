@@ -355,6 +355,83 @@ def _uv_tris_truly_overlap(t1, t2) -> bool:
     return False
 
 
+def _uv_grid_pairs(aabbs, tri_poly, tri_island, grid_size: int = 128):
+    """Vectorized 2D spatial-hash broad phase.
+
+    Same contract as _uv_grid_candidates: (i, j) with i < j, different
+    polygons and — when islands are given — different islands.  Returns None
+    when the candidate volume is pathological (caller falls back)."""
+    import numpy as np
+    a = np.asarray(aabbs, dtype=np.float64)
+    n = int(a.shape[0])
+    if n == 0:
+        return []
+    u_lo = float(a[:, 0].min())
+    v_lo = float(a[:, 1].min())
+    u_hi = float(a[:, 2].max())
+    v_hi = float(a[:, 3].max())
+    span_u = u_hi - u_lo
+    span_v = v_hi - v_lo
+    poly = np.asarray(tri_poly)
+    isl = np.asarray(tri_island) if len(tri_island) else None
+    if span_u < 1e-12 or span_v < 1e-12:
+        ii, jj = np.triu_indices(n, 1)
+        keep = poly[ii] != poly[jj]
+        if isl is not None:
+            keep &= isl[ii] != isl[jj]
+        return list(zip(ii[keep].tolist(), jj[keep].tolist()))
+    inv_u = (grid_size - 1) / span_u
+    inv_v = (grid_size - 1) / span_v
+    gx0 = np.floor((a[:, 0] - u_lo) * inv_u).astype(np.int64)
+    gx1 = np.floor((a[:, 2] - u_lo) * inv_u).astype(np.int64)
+    gy0 = np.floor((a[:, 1] - v_lo) * inv_v).astype(np.int64)
+    gy1 = np.floor((a[:, 3] - v_lo) * inv_v).astype(np.int64)
+    nx = gx1 - gx0 + 1
+    ny = gy1 - gy0 + 1
+    cnt = nx * ny
+    tot = int(cnt.sum())
+    if tot <= 0:
+        return []
+    if tot > 20_000_000:
+        return None
+    tri = np.repeat(np.arange(n, dtype=np.int64), cnt)
+    starts = np.cumsum(cnt) - cnt
+    offs = np.arange(tot, dtype=np.int64) - np.repeat(starts, cnt)
+    ny_e = np.repeat(ny, cnt)
+    dy = offs % ny_e
+    dx = offs // ny_e
+    gx = np.repeat(gx0, cnt) + dx
+    gy = np.repeat(gy0, cnt) + dy
+    cell = gx * int(grid_size) + gy
+    order = np.argsort(cell, kind="stable")
+    tri = tri[order]
+    cell = cell[order]
+    _uniq, starts_c, counts_c = np.unique(cell, return_index=True,
+                                          return_counts=True)
+    local = np.arange(tri.size, dtype=np.int64) - np.repeat(starts_c, counts_c)
+    remaining = np.repeat(counts_c, counts_c) - local - 1
+    total = int(remaining.sum())
+    if total <= 0:
+        return []
+    if total > 20_000_000:
+        return None
+    src = np.repeat(np.arange(tri.size, dtype=np.int64), remaining)
+    st = np.cumsum(remaining) - remaining
+    k = np.arange(total, dtype=np.int64) - np.repeat(st, remaining)
+    dst = src + 1 + k
+    i = tri[src]
+    j = tri[dst]
+    lo = np.minimum(i, j)
+    hi = np.maximum(i, j)
+    pair = np.unique(lo * n + hi)
+    lo = pair // n
+    hi = pair % n
+    keep = poly[lo] != poly[hi]
+    if isl is not None:
+        keep &= isl[lo] != isl[hi]
+    return list(zip(lo[keep].tolist(), hi[keep].tolist()))
+
+
 def _uv_grid_candidates(aabbs, tri_poly, tri_island, grid_size: int = 128):
     """2D spatial-hash broad-phase over pre-computed AABB lists.
 
@@ -446,7 +523,10 @@ def check_uv_overlap(snap: MeshSnapshot, max_tris: int = 80_000,
         tri_isl.append(p2i[fi])
 
     flagged_polys = set()
-    for i, j in _uv_grid_candidates(aabbs, tri_poly, tri_isl, grid_size):
+    pairs = _uv_grid_pairs(aabbs, tri_poly, tri_isl, grid_size)
+    if pairs is None:
+        pairs = _uv_grid_candidates(aabbs, tri_poly, tri_isl, grid_size)
+    for i, j in pairs:
         umin_i, vmin_i, umax_i, vmax_i = aabbs[i]
         umin_j, vmin_j, umax_j, vmax_j = aabbs[j]
         if (umax_i < umin_j or umax_j < umin_i
@@ -725,6 +805,17 @@ def _tile_shell_flags(u, v, isl, inv, shell_thr, compute_min,
     bad = np.zeros((int(isl.max()) + 1) if n else 0, dtype=bool)
     if n == 0:
         return bad, float("inf")
+    # Identical corners repeat across faces of the same island; a pair inside
+    # one island never counts, so de-duplicating on (island, u, v) removes the
+    # quadratic noise without changing distances to other islands.
+    if n > 1:
+        rows = np.stack([isl, u.view(np.int64), v.view(np.int64)], axis=1)
+        _uniq, first = np.unique(rows, axis=0, return_index=True)
+        if first.size < n:
+            u = u[first]
+            v = v[first]
+            isl = isl[first]
+            n = int(u.size)
     thr2 = shell_thr * shell_thr
     cx = np.floor(u * inv).astype(np.int64)
     cy = np.floor(v * inv).astype(np.int64)
