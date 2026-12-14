@@ -323,14 +323,36 @@ class MeshCheckObject:
                                           rotate_pivot=pivot,
                                           custom_normal_driven=cnd)
         else:
-            snap = build_snapshot(me, node=self._object.name, shape=me.name,
-                                  parent_types=parent_types,
-                                  scene=scene_ctx,
-                                  world_matrix=world,
-                                  local_matrix=local,
-                                  material_names=mat_names,
-                                  rotate_pivot=pivot,
-                                  custom_normal_driven=cnd)
+            # warm cache: read the mesh into arrays only and let the heavy
+            # snapshot lists materialise on first read.  A cache hit never
+            # reads them, so a warm RUN skips the snapshot build; a miss pays
+            # exactly the eager adapter cost (values are parity-proven).
+            from . import incremental_runner as _ir
+            snap = None
+            if _ir.store() is not None:
+                try:
+                    snap = _ir.lazy_snapshot(
+                        me, node=self._object.name, shape=me.name,
+                        short_name=self._object.name, shape_short=me.name,
+                        parent_types=parent_types,
+                        scene=scene_ctx,
+                        world_matrix=world,
+                        local_matrix=local,
+                        material_names=mat_names,
+                        rotate_pivot=pivot,
+                        custom_normal_driven=cnd)
+                except Exception as e:
+                    alog(f"[AssetChecker] lazy snapshot error: {e}")
+                    snap = None
+            if snap is None:
+                snap = build_snapshot(me, node=self._object.name, shape=me.name,
+                                      parent_types=parent_types,
+                                      scene=scene_ctx,
+                                      world_matrix=world,
+                                      local_matrix=local,
+                                      material_names=mat_names,
+                                      rotate_pivot=pivot,
+                                      custom_normal_driven=cnd)
         self._core_snap = snap
         self._core_snap_key = key
         self._core_snap_tkey = self._transform_key

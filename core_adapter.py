@@ -30,6 +30,37 @@ CORE_DELEGATED = frozenset({
 })
 
 
+def edge_conn_counts(n_verts, n_faces, n_edges, starts, totals, loop_verts,
+                     edge_verts):
+    """edge -> connected-face count from the corner walk (searchsorted lookup).
+
+    Shared by the snapshot build and the fingerprint path so both produce the
+    same counts: corner keys are face corners (a, b) of every loop, edge keys
+    come from the edge table, and a stable argsort of the edge keys turns the
+    lookup into one searchsorted per corner.
+
+    *starts*/*totals*/*loop_verts*/*edge_verts* are int64 numpy arrays;
+    returns an int64 array of length *n_edges*.
+    """
+    if not (len(loop_verts) and n_edges):
+        return numpy.zeros(n_edges, dtype=numpy.int64)
+    face_of_loop = numpy.repeat(numpy.arange(n_faces, dtype=numpy.int64), totals)
+    pos = numpy.arange(len(loop_verts), dtype=numpy.int64) - numpy.repeat(starts, totals)
+    nxt = starts[face_of_loop] + (pos + 1) % totals[face_of_loop]
+    a = loop_verts
+    b = loop_verts[nxt]
+    corner = numpy.minimum(a, b) * n_verts + numpy.maximum(a, b)
+    ev0 = edge_verts[0::2]
+    ev1 = edge_verts[1::2]
+    ekey = numpy.minimum(ev0, ev1) * n_verts + numpy.maximum(ev0, ev1)
+    order = numpy.argsort(ekey, kind="stable")
+    sk = ekey[order]
+    hit_at = numpy.clip(numpy.searchsorted(sk, corner), 0, n_edges - 1)
+    hit = sk[hit_at] == corner
+    ids = order[hit_at][hit]
+    return numpy.bincount(ids, minlength=n_edges)
+
+
 def build_snapshot(me, node: str = "", shape: str = "",
                    parent_types=None, scene=None, world_matrix=None,
                    local_matrix=None, material_names=None,
@@ -73,25 +104,11 @@ def build_snapshot(me, node: str = "", shape: str = "",
     face_smooth = fs.tolist()
 
     # connected-face counts from the same corner walk as the core's
-    # MeshSnapshot.edge_faces — vectorized edge lookup (keys + searchsorted)
-    if n_loops and n_edges:
-        face_of_loop = numpy.repeat(numpy.arange(n_faces, dtype=numpy.int64), totals)
-        pos = numpy.arange(n_loops, dtype=numpy.int64) - numpy.repeat(starts, totals)
-        nxt = starts[face_of_loop] + (pos + 1) % totals[face_of_loop]
-        a = loop_verts
-        b = loop_verts[nxt]
-        corner = numpy.minimum(a, b) * n_verts + numpy.maximum(a, b)
-        ev0 = ev[0::2]
-        ev1 = ev[1::2]
-        ekey = numpy.minimum(ev0, ev1) * n_verts + numpy.maximum(ev0, ev1)
-        order = numpy.argsort(ekey, kind="stable")
-        sk = ekey[order]
-        hit_at = numpy.clip(numpy.searchsorted(sk, corner), 0, n_edges - 1)
-        hit = sk[hit_at] == corner
-        ids = order[hit_at][hit]
-        edge_conn = numpy.bincount(ids, minlength=n_edges).tolist()
-    else:
-        edge_conn = [0] * n_edges
+    # MeshSnapshot.edge_faces — vectorized edge lookup (keys + searchsorted);
+    # the walk itself lives in edge_conn_counts so the fingerprint path
+    # hashes exactly these counts without building a snapshot
+    edge_conn = edge_conn_counts(n_verts, n_faces, n_edges, starts, totals,
+                                 loop_verts, ev).tolist()
 
     mat_idx = numpy.empty(n_faces, dtype=numpy.int64)
     me.polygons.foreach_get("material_index", mat_idx)

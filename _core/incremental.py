@@ -349,7 +349,18 @@ def group_key_arrays(group: str, ruleset: str, arrays: Dict[str, object]) -> str
 
 
 def group_key(snap: MeshSnapshot, group: str, ruleset: str) -> str:
-    """Content digest of one field group of *snap* under *ruleset*."""
+    """Content digest of one field group of *snap* under *ruleset*.
+
+    A snapshot may carry ``field_arrays`` — the raw arrays its heavy fields
+    were read from (see :func:`group_key_arrays`).  When the group is there,
+    it is hashed straight from the arrays: reading the snapshot's Python
+    lists would force an adapter that materialises them lazily to build data
+    nothing consumes on a cache hit."""
+    arrays = getattr(snap, "field_arrays", None)
+    if arrays is not None:
+        prepared = arrays.get(group)
+        if prepared is not None:
+            return group_key_arrays(group, ruleset, prepared)
     return group_key_arrays(group, ruleset, _field_arrays(snap, group))
 
 

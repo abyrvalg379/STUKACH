@@ -16,7 +16,10 @@ content-addressed, so a moved/renamed scene cannot produce a wrong hit.
 """
 import os
 
+import numpy
+
 from ._core import incremental as _inc
+from ._core.model import MeshSnapshot
 from ._core.store import CacheStore
 
 ENV_DIR = "STUKACH_CACHE_DIR"
@@ -102,6 +105,199 @@ def scene_census(scene_objects):
     for o in scene_objects:
         names[o.name] = names.get(o.name, 0) + 1
     return _inc.census_key(names)
+
+
+def mesh_field_arrays(me, custom_normal_driven=None):
+    """Raw field arrays of the ``geom`` and ``uv`` groups for a bpy Mesh.
+
+    Same values, order and dtypes the ``core_adapter`` snapshot carries, so a
+    digest over these arrays equals the digest of the snapshot's group and a
+    cache hit no longer needs the snapshot itself.  Ragged corners arrive as
+    ``(counts, flat)``, UV data as ``(present, values)`` — the shapes
+    :func:`stukach_core.incremental.group_key_arrays` expects."""
+    from .core_adapter import edge_conn_counts
+
+    n_verts = len(me.vertices)
+    n_faces = len(me.polygons)
+    n_loops = len(me.loops)
+    n_edges = len(me.edges)
+
+    co = numpy.empty(n_verts * 3, dtype=numpy.float64)
+    me.vertices.foreach_get("co", co)
+    points = co.reshape(-1, 3)
+
+    starts = numpy.empty(n_faces, dtype=numpy.int64)
+    totals = numpy.empty(n_faces, dtype=numpy.int64)
+    me.polygons.foreach_get("loop_start", starts)
+    me.polygons.foreach_get("loop_total", totals)
+    loop_verts = numpy.empty(n_loops, dtype=numpy.int64)
+    me.loops.foreach_get("vertex_index", loop_verts)
+    face_verts = (totals, loop_verts)
+
+    area = numpy.empty(n_faces, dtype=numpy.float64)
+    me.polygons.foreach_get("area", area)
+
+    ev = numpy.empty(n_edges * 2, dtype=numpy.int64)
+    me.edges.foreach_get("vertices", ev)
+    sharp = numpy.empty(n_edges, dtype=bool)
+    me.edges.foreach_get("use_edge_sharp", sharp)
+    face_smooth = numpy.empty(n_faces, dtype=bool)
+    me.polygons.foreach_get("use_smooth", face_smooth)
+
+    conn = edge_conn_counts(n_verts, n_faces, n_edges, starts, totals,
+                            loop_verts, ev)
+
+    mat_idx = numpy.empty(n_faces, dtype=numpy.int64)
+    me.polygons.foreach_get("material_index", mat_idx)
+
+    # the adapter reads the active layer once; a face is UV-less only when the
+    # mesh has no layer at all (per-face gaps are not representable otherwise)
+    uv_set_count = len(me.uv_layers)
+    uv_layer = me.uv_layers.active
+    if uv_layer is not None:
+        uvs = numpy.empty(n_loops * 2, dtype=numpy.float64)
+        uv_layer.data.foreach_get("uv", uvs)
+        present = numpy.ones(n_faces, dtype=bool)
+    else:
+        uvs = numpy.zeros(0, dtype=numpy.float64)
+        present = numpy.zeros(n_faces, dtype=bool)
+
+    return {
+        "geom": {
+            "points": points,
+            "face_verts": face_verts,
+            "edges": ev.reshape(-1, 2),
+            "edge_conn": conn,
+            "face_area": area,
+            "edge_smooth": numpy.logical_not(sharp),  # stores sharp, smooth is its negation
+            "face_smooth": face_smooth,
+            "custom_normal_driven": custom_normal_driven,
+            # not hashed (GROUPS drives that): the ragged → tuple rebuild a
+            # lazily materialised snapshot needs
+            "starts": starts,
+        },
+        "uv": {
+            "face_uvs": (present, uvs),
+            "uv_set_count": uv_set_count,
+            "face_verts": face_verts,
+            "points": points,           # uv only counts the vertices
+            "face_mat": mat_idx,
+            "starts": starts,
+        },
+    }
+
+
+# ── arrays-first snapshot ───────────────────────────────────────────────────
+# The heavy snapshot fields are Python lists of tuples built from the same
+# arrays.  A cache hit never reads them, so a warm RUN should not pay for
+# them: LazyMeshSnapshot builds each list on first access, exactly as
+# core_adapter.build_snapshot would have.
+
+def _b_points(a):
+    return [tuple(row) for row in a["points"].tolist()]
+
+
+def _b_face_verts(a):
+    counts = a["face_verts"][0].tolist()
+    flat = a["face_verts"][1].tolist()
+    return [tuple(flat[s:s + c]) for s, c in zip(a["starts"].tolist(), counts)]
+
+
+def _b_face_area(a):
+    return a["face_area"].tolist()
+
+
+def _b_edges(a):
+    return [tuple(e) for e in a["edges"].tolist()]
+
+
+def _b_edge_smooth(a):
+    return a["edge_smooth"].tolist()
+
+
+def _b_face_smooth(a):
+    return a["face_smooth"].tolist()
+
+
+def _b_edge_conn(a):
+    return a["edge_conn"].tolist()
+
+
+def _b_face_mat(a):
+    return a["face_mat"].tolist()
+
+
+def _b_face_uvs(a):
+    present = a["face_uvs"][0]
+    if not len(present) or not present.all():
+        return [None] * len(a["face_verts"][0])
+    vals = a["face_uvs"][1].tolist()
+    counts = a["face_verts"][0].tolist()
+    return [tuple(vals[s * 2:(s + c) * 2])
+            for s, c in zip(a["starts"].tolist(), counts)]
+
+
+_LAZY_FIELDS = {
+    "points": ("geom", _b_points),
+    "face_verts": ("geom", _b_face_verts),
+    "face_area": ("geom", _b_face_area),
+    "edges": ("geom", _b_edges),
+    "edge_smooth": ("geom", _b_edge_smooth),
+    "face_smooth": ("geom", _b_face_smooth),
+    "edge_conn": ("geom", _b_edge_conn),
+    "face_uvs": ("uv", _b_face_uvs),
+    "face_mat": ("uv", _b_face_mat),
+}
+
+
+class LazyMeshSnapshot(MeshSnapshot):
+    """MeshSnapshot whose heavy fields materialise on first read.
+
+    ``field_arrays`` carries the raw arrays, so the core hashes a group
+    straight from them and ``cached_rule`` never forces the lists.  Reading a
+    field builds it once, with the adapter's exact values: a miss costs what
+    the eager adapter costs, a hit costs nothing."""
+
+    def __init__(self, arrays, **fields):
+        self._arrays = arrays
+        self._built = {}
+        for name, value in fields.items():
+            setattr(self, name, value)
+
+    def __repr__(self):
+        return "LazyMeshSnapshot(%r, materialised=%d)" % (
+            self.node, len(self._built))
+
+
+def _lazy_prop(name):
+    group, builder = _LAZY_FIELDS[name]
+
+    def _get(self):
+        value = self._built.get(name)
+        if value is None:
+            value = builder(self._arrays[group])
+            self._built[name] = value
+        return value
+
+    def _set(self, value):
+        self._built[name] = value
+    return property(_get, _set)
+
+
+for _name in _LAZY_FIELDS:
+    setattr(LazyMeshSnapshot, _name, _lazy_prop(_name))
+
+
+def lazy_snapshot(me, custom_normal_driven=None, **fields):
+    """Arrays-first snapshot of an OBJECT-mode mesh (no list building yet)."""
+    arrays = mesh_field_arrays(me, custom_normal_driven)
+    n_faces = len(me.polygons)
+    fields.setdefault("uv_set_count", arrays["uv"]["uv_set_count"])
+    fields.setdefault("custom_normal_driven", custom_normal_driven)
+    fields.setdefault("face_lamina", [False] * n_faces)
+    fields.setdefault("face_starlike", [True] * n_faces)
+    fields["field_arrays"] = arrays
+    return LazyMeshSnapshot(arrays, **fields)
 
 
 def run_object(snap, enabled=None, params=None, *, census=None, stats=None):
