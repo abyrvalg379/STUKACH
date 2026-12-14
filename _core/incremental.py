@@ -34,7 +34,7 @@ from . import __version__ as CORE_VERSION
 
 # Bump when the field->group mapping or the encoding changes: every stored
 # record then simply misses instead of being read under the new meaning.
-SCHEMA = 1
+SCHEMA = 2
 
 _DIGEST_SIZE = 16
 # canonical quiet NaN — one bit pattern for every NaN the DCC reports
@@ -445,32 +445,59 @@ def scene_ruleset() -> str:
 _CLEAN = b'{"clean":1}'
 _SEVERITY_RANK = {"BLOCKER": 0, "WARNING": 1, "INFO": 2}
 _ELEMENT_TYPES = ("face", "edge", "vert")
+_ELEMENT_CODE = {name: i for i, name in enumerate(_ELEMENT_TYPES)}
+# record layout: b"S2" | u32 header length | json header | type bytes | int64 indices
+# A JSON element list costs a parse per cached rule per object; with findings
+# of thousands of elements that overhead dwarfed the rule it replaced.
+_REC_MAGIC = b"S2"
 
 
 def encode_finding(finding) -> bytes:
     """Serialise a rule result for the cache (None/zero count = clean)."""
     if finding is None or finding.count <= 0:
         return _CLEAN
-    payload = {
+    n = len(finding.elements)
+    types = bytearray(n)
+    idx = np.empty(n, dtype=np.int64)
+    for k, (t, i) in enumerate(finding.elements):
+        types[k] = _ELEMENT_CODE.get(t, 0)
+        idx[k] = int(i)
+    header = json.dumps({
         "rule": finding.rule,
         "count": int(finding.count),
-        "elements": [[t, int(i)] for t, i in finding.elements],
         "metric": finding.metric or "",
         "owner": finding.owner or "",
-    }
-    return json.dumps(payload, separators=(",", ":"),
-                      ensure_ascii=True).encode("ascii")
+        "n": n,
+    }, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return (_REC_MAGIC + len(header).to_bytes(4, "little") + header
+            + bytes(types) + idx.tobytes())
 
 
 def decode_finding(blob: bytes):
     """Record bytes -> Finding | None (severity left empty on purpose)."""
-    rec = json.loads(blob.decode("ascii"))
-    if rec.get("clean"):
+    if blob == _CLEAN:
         return None
-    return Finding(rule=rec["rule"], severity="", count=int(rec["count"]),
-                   elements=[(str(t), int(i)) for t, i in
-                             rec.get("elements") or []],
-                   metric=rec.get("metric", ""), owner=rec.get("owner", ""))
+    if not blob.startswith(_REC_MAGIC):      # defensive: pre-binary record
+        rec = json.loads(blob.decode("ascii"))
+        if rec.get("clean"):
+            return None
+        return Finding(rule=rec["rule"], severity="", count=int(rec["count"]),
+                       elements=[(str(t), int(i)) for t, i in
+                                 rec.get("elements") or []],
+                       metric=rec.get("metric", ""),
+                       owner=rec.get("owner", ""))
+    hlen = int.from_bytes(blob[2:6], "little")
+    header = json.loads(blob[6:6 + hlen].decode("ascii"))
+    body = blob[6 + hlen:]
+    n = int(header["n"])
+    types = body[:n]
+    idx = np.frombuffer(body[n:n + 8 * n], dtype=np.int64)
+    return Finding(rule=header["rule"], severity="",
+                   count=int(header["count"]),
+                   elements=[(_ELEMENT_TYPES[c], int(i))
+                             for c, i in zip(types, idx)],
+                   metric=header.get("metric", ""),
+                   owner=header.get("owner", ""))
 
 
 def run_checks_incremental(snap: MeshSnapshot, enabled=None, params=None,
