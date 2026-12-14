@@ -781,6 +781,22 @@ class MESH_CHECK_OT_toggle_category(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MESH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
+    """Включить / выключить все чеки одним кликом"""
+    bl_idname = "mesh_check.toggle_all_checks"
+    bl_label = "Toggle All Checks"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        mc = context.window_manager.mesh_check_props
+        checks = [c for checks in CHECK_CATEGORIES.values() for c in checks]
+        any_on = any(getattr(mc, c, False) for c in checks if hasattr(mc, c))
+        for c in checks:
+            if hasattr(mc, c):
+                setattr(mc, c, not any_on)
+        return {'FINISHED'}
+
+
 class MESH_CHECK_OT_clear_check_filter(bpy.types.Operator):
     """Очистить поиск по чекам"""
     bl_idname = "mesh_check.clear_check_filter"

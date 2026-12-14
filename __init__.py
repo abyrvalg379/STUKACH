@@ -42,6 +42,7 @@ classes = (
     preferences.MeshCheckPreferences,
     preferences.ASSET_CHECKER_OT_profile_apply,
     properties.MESH_CHECK_OT_toggle_category,
+    properties.MESH_CHECK_OT_toggle_all_checks,
     properties.MESH_CHECK_OT_clear_check_filter,
     properties.ASSET_CHECKER_OT_toggle_naming_group,
     properties.ASSET_CHECKER_OT_select_check_elements,

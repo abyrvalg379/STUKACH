@@ -1304,7 +1304,18 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
         scope_row.operator("asset_checker.clear_validation",    text="Clear",      icon="X")
 
         box = layout.box()
-        box.label(text="Pipeline Checks:", icon="FILE_TEXT")
+        chk_head = box.row(align=True)
+        chk_head.label(text="Pipeline Checks:", icon="FILE_TEXT")
+        _all_checks = [c for _grp in CHECK_CATEGORIES.values() for c in _grp]
+        _any_on = any(getattr(mc, c, False) for c in _all_checks
+                      if hasattr(mc, c))
+        chk_head.label(text="")
+        chk_head.operator(
+            "mesh_check.toggle_all_checks",
+            text="",
+            icon="CHECKBOX_HLT" if _any_on else "CHECKBOX_DEHLT",
+            emboss=False,
+        )
         # View helper — mirrors Blender's built-in Face Orientation overlay.
         # Replaces the old flipped/invalid normals counters (too many false
         # positives on interior geometry) — one place for all check views.
