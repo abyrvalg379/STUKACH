@@ -32,9 +32,19 @@ def cache_dir():
         return None if env.strip() in ("", "0") else env
     try:
         import bpy
-        return bpy.utils.user_resource('CACHE', path='stukach')
     except Exception:
         return None
+    # Blender 5.x only accepts DATAFILES/CONFIG/SCRIPTS/EXTENSIONS in
+    # user_resource(); 'CACHE' raises ValueError there, so fall back to the
+    # user datafiles directory instead of silently disabling the cache.
+    for kind in ("CACHE", "DATAFILES"):
+        try:
+            path = bpy.utils.user_resource(kind, path="stukach")
+        except Exception:
+            continue
+        if path:
+            return path
+    return None
 
 
 def store():
