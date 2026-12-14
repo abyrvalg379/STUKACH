@@ -42,16 +42,29 @@ def build_snapshot(me, node: str = "", shape: str = "",
     n_verts = len(me.vertices)
     co = numpy.empty(n_verts * 3, dtype=numpy.float64)
     me.vertices.foreach_get("co", co)
-    points = [tuple(p) for p in co.reshape(-1, 3)]
+    points = [tuple(p) for p in co.reshape(-1, 3).tolist()]
 
     n_faces = len(me.polygons)
-    face_verts = [tuple(p.vertices) for p in me.polygons]
-    face_area = [p.area for p in me.polygons]
+    n_loops = len(me.loops)
+    starts = numpy.empty(n_faces, dtype=numpy.int64)
+    totals = numpy.empty(n_faces, dtype=numpy.int64)
+    me.polygons.foreach_get("loop_start", starts)
+    me.polygons.foreach_get("loop_total", totals)
+    loop_verts = numpy.empty(n_loops, dtype=numpy.int64)
+    me.loops.foreach_get("vertex_index", loop_verts)
+    lv = loop_verts.tolist()
+    st = starts.tolist()
+    tt = totals.tolist()
+    face_verts = [tuple(lv[s:s + c]) for s, c in zip(st, tt)]
+
+    area = numpy.empty(n_faces, dtype=numpy.float64)
+    me.polygons.foreach_get("area", area)
+    face_area = area.tolist()
 
     n_edges = len(me.edges)
     ev = numpy.empty(n_edges * 2, dtype=numpy.int64)
     me.edges.foreach_get("vertices", ev)
-    edges = [(int(ev[i]), int(ev[i + 1])) for i in range(0, n_edges * 2, 2)]
+    edges = [tuple(e) for e in ev.reshape(-1, 2).tolist()]
     es = numpy.empty(n_edges, dtype=bool)
     me.edges.foreach_get("use_edge_sharp", es)
     edge_smooth = numpy.logical_not(es).tolist()   # the datablock stores sharp; smooth is its negation
@@ -59,28 +72,37 @@ def build_snapshot(me, node: str = "", shape: str = "",
     me.polygons.foreach_get("use_smooth", fs)
     face_smooth = fs.tolist()
 
-    # connected-face counts from face corner walks (same walk as core
-    # MeshSnapshot.edge_faces, so non_manifold/lamina parity is preserved)
-    edge_conn = [0] * n_edges
-    edge_lookup = {(a, b) if a < b else (b, a): i for i, (a, b) in enumerate(edges)}
-    for verts in face_verts:
-        n = len(verts)
-        for i in range(n):
-            a, b = verts[i], verts[(i + 1) % n]
-            eid = edge_lookup.get((a, b) if a < b else (b, a))
-            if eid is not None:
-                edge_conn[eid] += 1
+    # connected-face counts from the same corner walk as the core's
+    # MeshSnapshot.edge_faces — vectorized edge lookup (keys + searchsorted)
+    if n_loops and n_edges:
+        face_of_loop = numpy.repeat(numpy.arange(n_faces, dtype=numpy.int64), totals)
+        pos = numpy.arange(n_loops, dtype=numpy.int64) - numpy.repeat(starts, totals)
+        nxt = starts[face_of_loop] + (pos + 1) % totals[face_of_loop]
+        a = loop_verts
+        b = loop_verts[nxt]
+        corner = numpy.minimum(a, b) * n_verts + numpy.maximum(a, b)
+        ev0 = ev[0::2]
+        ev1 = ev[1::2]
+        ekey = numpy.minimum(ev0, ev1) * n_verts + numpy.maximum(ev0, ev1)
+        order = numpy.argsort(ekey, kind="stable")
+        sk = ekey[order]
+        hit_at = numpy.clip(numpy.searchsorted(sk, corner), 0, n_edges - 1)
+        hit = sk[hit_at] == corner
+        ids = order[hit_at][hit]
+        edge_conn = numpy.bincount(ids, minlength=n_edges).tolist()
+    else:
+        edge_conn = [0] * n_edges
 
-    face_mat = [p.material_index for p in me.polygons]
+    mat_idx = numpy.empty(n_faces, dtype=numpy.int64)
+    me.polygons.foreach_get("material_index", mat_idx)
+    face_mat = mat_idx.tolist()
 
     # first UV layer, flat per-face tuples; None when the mesh has no UV layer
     if me.uv_layers.active:
-        uvs = numpy.empty(len(me.loops) * 2, dtype=numpy.float64)
+        uvs = numpy.empty(n_loops * 2, dtype=numpy.float64)
         me.uv_layers.active.data.foreach_get("uv", uvs)
-        face_uvs = []
-        for p in me.polygons:
-            start, total = p.loop_start, p.loop_total
-            face_uvs.append(tuple(uvs[start * 2:(start + total) * 2].tolist()))
+        flat_uv = uvs.tolist()
+        face_uvs = [tuple(flat_uv[s * 2:(s + c) * 2]) for s, c in zip(st, tt)]
     else:
         face_uvs = [None] * n_faces
 
