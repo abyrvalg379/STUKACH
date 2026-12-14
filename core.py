@@ -1696,32 +1696,25 @@ class UVStretch(BaseCheck):
         self._stretched_face_norms: List = []   # [(nx,ny,nz), ...] one normal per triangle vertex
         self._stretched_face_edges: List = []   # [(wx,wy,wz), (wx,wy,wz), ...] edge pairs, world-space
         self._stretched_uv_verts:   List = []   # [(u,v), ...] triangulated, UV-space
+        self._bad_faces: set = set()            # flagged faces, the lazy visual source
+        self._visual_key = None                 # snapshot stamp the visuals were built for
 
-    def set_datas(self):
+    def _ensure_visuals(self):
+        """World/UV fans of the flagged faces — built on the first draw.
+
+        The validation pass only needs the count; building these arrays for
+        every object cost more than the cached rule it decorates."""
+        snap = self._parent.core_snapshot()
+        key = (id(snap), len(self._bad_faces))
+        if self._visual_key == key:
+            return
+        self._visual_key = key
         self._stretched_face_verts = []
         self._stretched_face_norms = []
         self._stretched_face_edges = []
         self._stretched_uv_verts = []
-        self._count = 0
-
-        try:
-            addon_name = __name__.rsplit(".", 1)[0]
-            prefs = bpy.context.preferences.addons[addon_name].preferences
-            threshold = getattr(prefs, 'uv_stretch_threshold',
-                                _UV_STRETCH_DEFAULT_THRESHOLD)
-        except Exception:
-            threshold = _UV_STRETCH_DEFAULT_THRESHOLD
-
-        finding = _ir.cached_rule(
-            "uv_stretch", self._parent.core_snapshot(), threshold=threshold)
-        self._count = finding.count if finding is not None else 0
-        if finding is None or self._count == 0:
+        if not self._bad_faces:
             return
-
-        # visuals: world-space fan + perimeter of the flagged faces
-        # (detection lives in the core)
-        from mathutils import Matrix
-        bad = {i for (t, i) in finding.elements if t == "face"}
         obj = self._parent._object
         bm = self._parent.bm_object
         bm.verts.ensure_lookup_table()
@@ -1729,7 +1722,7 @@ class UVStretch(BaseCheck):
         uv_layer = bm.loops.layers.uv.active
         wm = obj.matrix_world
         n_mat = wm.to_3x3().inverted().transposed()
-        for fi in sorted(bad):
+        for fi in sorted(self._bad_faces):
             if fi >= len(bm.faces):
                 continue
             face = bm.faces[fi]
@@ -1755,8 +1748,32 @@ class UVStretch(BaseCheck):
                     self._stretched_uv_verts.extend([
                         uvs[0], uvs[k], uvs[k + 1],
                     ])
+
+    def set_datas(self):
+        self._stretched_face_verts = []
+        self._stretched_face_norms = []
+        self._stretched_face_edges = []
+        self._stretched_uv_verts = []
+        self._count = 0
+        self._bad_faces = set()
+        self._visual_key = None
+
+        try:
+            addon_name = __name__.rsplit(".", 1)[0]
+            prefs = bpy.context.preferences.addons[addon_name].preferences
+            threshold = getattr(prefs, 'uv_stretch_threshold',
+                                _UV_STRETCH_DEFAULT_THRESHOLD)
+        except Exception:
+            threshold = _UV_STRETCH_DEFAULT_THRESHOLD
+
+        finding = _ir.cached_rule(
+            "uv_stretch", self._parent.core_snapshot(), threshold=threshold)
+        self._count = finding.count if finding is not None else 0
+        if finding is not None:
+            self._bad_faces = {i for (t, i) in finding.elements if t == "face"}
     def get_edges(self, offset: float) -> Tuple:
         """Perimeter outline of stretched faces in 3D — visible even on small faces."""
+        self._ensure_visuals()
         if not self._stretched_face_edges or not self._stretched_face_norms:
             return ()
         # Apply same normal offset as faces so edges sit on top of the face fill
@@ -1773,6 +1790,7 @@ class UVStretch(BaseCheck):
         return tuple(result)
 
     def get_faces(self, offset: float) -> Tuple:
+        self._ensure_visuals()
         if not self._stretched_face_verts:
             return (), []
         n = len(self._stretched_face_verts)
@@ -1790,6 +1808,7 @@ class UVStretch(BaseCheck):
         """UV-space face triangles for IMAGE_EDITOR overlay.
         Returns 3D coords (u, v, 0.0) — required by UNIFORM_COLOR shader in UV editor.
         """
+        self._ensure_visuals()
         if not self._stretched_uv_verts:
             return (), []
         coords = tuple((u, v, 0.0) for u, v in self._stretched_uv_verts)
