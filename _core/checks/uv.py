@@ -12,7 +12,118 @@ from typing import List, Optional
 from ..model import MeshSnapshot, Finding
 
 
+def _uv_islands_numpy(snap: MeshSnapshot, precision: int = 6):
+    """Vectorized island labelling: rounded-UV edge keys + min-label
+    propagation, no per-corner Python loops (the reference dict/union-find
+    path stays as a fallback)."""
+    import numpy as np
+    face_uvs = snap.face_uvs
+    n = len(face_uvs)
+    if n == 0 or all(uvs is None for uvs in face_uvs):
+        return None
+    fv = snap.face_verts
+    if not fv:
+        return None
+    npts = max(1, len(snap.points))
+    n_common = min(n, len(fv))
+    arity = np.fromiter((len(v) for v in fv[:n_common]),
+                        dtype=np.int64, count=n_common)
+    has = np.fromiter((uvs is not None for uvs in face_uvs[:n_common]),
+                      dtype=bool, count=n_common)
+
+    faces_parts, keys_parts = [], []
+    for na in np.unique(arity[has]):
+        ids = np.nonzero((arity == na) & has)[0]
+        if not ids.size:
+            continue
+        idx = np.fromiter((v for fi in ids for v in fv[fi]),
+                          dtype=np.int64, count=ids.size * na).reshape(ids.size, na)
+        flat = np.fromiter((x for fi in ids for x in face_uvs[fi]),
+                           dtype=np.float64, count=ids.size * 2 * na)
+        uv = flat.reshape(ids.size, na, 2)
+        r = np.round(uv, precision)
+        r = np.where(r == 0.0, 0.0, r)
+        bits = r.view(np.int64)
+        ub = bits[..., 0]
+        vb = bits[..., 1]
+        nxt = np.roll(idx, -1, axis=1)
+        swap = idx >= nxt
+        un = np.roll(ub, -1, axis=1)
+        vn = np.roll(vb, -1, axis=1)
+        ka_u = np.where(swap, un, ub)
+        ka_v = np.where(swap, vn, vb)
+        kb_u = np.where(swap, ub, un)
+        kb_v = np.where(swap, vb, vn)
+        ek = np.minimum(idx, nxt) * npts + np.maximum(idx, nxt)
+        faces_parts.append(np.repeat(ids, na))
+        keys_parts.append(np.stack([ek.ravel(), ka_u.ravel(), ka_v.ravel(),
+                                    kb_u.ravel(), kb_v.ravel()], axis=1))
+
+    if not faces_parts:
+        return None
+    faces = np.concatenate(faces_parts)
+    keys = np.concatenate(keys_parts, axis=0)
+
+    _uniq, inv, cnt = np.unique(keys, axis=0, return_inverse=True,
+                                return_counts=True)
+    inv = np.asarray(inv).ravel()
+    multi = cnt[inv] > 1
+    if multi.any():
+        g = inv[multi]
+        f = faces[multi]
+        order = np.argsort(g, kind="stable")
+        g = g[order]
+        f = f[order]
+        uniq_g, first = np.unique(g, return_index=True)
+        grp_first = np.repeat(f[first], cnt[uniq_g])
+        u, v = f, grp_first
+        keep = u != v
+        u, v = u[keep], v[keep]
+        parent = np.arange(n)
+        for _ in range(1024):
+            pu = parent[u]
+            pv = parent[v]
+            m = np.minimum(pu, pv)
+            if np.array_equal(pu, m) and np.array_equal(pv, m):
+                break
+            np.minimum.at(parent, u, m)
+            np.minimum.at(parent, v, m)
+            parent = parent[parent]
+        labels = parent
+    else:
+        labels = np.arange(n)
+
+    out = np.full(n, -1, dtype=np.int64)
+    uv_faces = np.zeros(n, dtype=bool)
+    uv_faces[:n_common] = has
+    lab = labels[uv_faces]
+    if lab.size:
+        _uniq_lab, comp = np.unique(lab, return_inverse=True)
+        out[uv_faces] = np.asarray(comp).ravel()
+    return out.tolist()
+
+
 def uv_islands(snap: MeshSnapshot, precision: int = 6) -> Optional[List[int]]:
+    """UV-island id per face (union-find), or None without an active UV set.
+
+    Loop order follows the face contour: corner i's UV neighbours are
+    corners (i-1, i+1) of the same face, so loop indices are derived from
+    the per-face flat uv tuples.  numpy label propagation with the reference
+    implementation as a fallback."""
+    if precision == 6:
+        cached = getattr(snap, "_uv_islands", None)
+        if cached is not None:
+            return cached
+    try:
+        out = _uv_islands_numpy(snap, precision)
+    except Exception:
+        out = _uv_islands_ref(snap, precision)
+    if precision == 6:
+        snap._uv_islands = out
+    return out
+
+
+def _uv_islands_ref(snap: MeshSnapshot, precision: int = 6) -> Optional[List[int]]:
     """UV-island id per face (union-find), or None without an active UV set.
 
     Loop order follows the face contour: corner i's UV neighbours are
