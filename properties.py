@@ -782,9 +782,10 @@ class MESH_CHECK_OT_toggle_category(bpy.types.Operator):
 
 
 class MESH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
-    """Включить / выключить все чеки одним кликом"""
+    """All Checks — on / off.  Turning everything off clears the results,
+    so the panel goes straight back to the empty state (same as Clear)."""
     bl_idname = "mesh_check.toggle_all_checks"
-    bl_label = "Toggle All Checks"
+    bl_label = "All Checks"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -794,6 +795,13 @@ class MESH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
         for c in checks:
             if hasattr(mc, c):
                 setattr(mc, c, not any_on)
+        if any_on:
+            # all checks are now off — drop the results instead of leaving a
+            # panel full of findings nothing would re-validate
+            from .manager import MeshCheck
+            MeshCheck._scope = "SELECTED"
+            MeshCheck._scope_collection = ""
+            MeshCheck.reset_mesh_check()
         return {'FINISHED'}
 
 
