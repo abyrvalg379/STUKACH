@@ -45,7 +45,7 @@ the registry; each DCC layer maps the verdicts onto its own UI.
 | `mesh_data_naming` | WARNING | mesh_suffixes=['_mesh', '_geo', '_grp'] | Mesh datablock must be named like its object or carry a mesh suffix ('body_geo' object → 'body_mesh' datablock). |
 | `mat_suffix` | WARNING | required_suffix=_mat | Every material name must carry the pipeline suffix (default '_mat') and stay ASCII. |
 | `mat_numbering` | WARNING | — | Material names must not keep Blender auto-numbering (.001) — stale default copies break shader assignment downstream. |
-| `uv_padding` | INFO | tex_size=4096, shell_px=16, tile_px=8, max_polys=50000, max_uv_verts=200000 | UV islands closer than shell_px to another island, or tile_px to a UDIM tile border (scene scope: one evaluation over a snapshot batch, findings carry owner). |
+| `uv_padding` | INFO | tex_size=4096, shell_px=16, tile_px=8, max_polys=50000, max_uv_verts=200000 | UV islands closer than shell_px to another island, or tile_px to the UDIM tile border (scene scope: one evaluation over a snapshot batch, findings carry owner). |
 | `z_fighting_inter` | BLOCKER | threshold=0.0001, normal_dot=0.99, max_total_faces=500000 | Registry wrapper: findings only (run_scene_checks path). |
 
 ## Addon checks (Blender) — 42
