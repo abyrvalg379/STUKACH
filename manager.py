@@ -177,6 +177,9 @@ class StukachCheckObject:
         self._core_snap = None        # vendored-core MeshSnapshot, shared per update cycle
         self._core_snap_key: tuple = ()
         self._core_snap_tkey: tuple = ()   # transform stamp the snapshot matrices carry
+        # Content stamp this object's results were produced under (see
+        # StukachCheck._object_stamp).  None = must be rebuilt on the next RUN.
+        self._stamp = None
         self._init_object()
 
     @staticmethod
@@ -362,6 +365,7 @@ class StukachCheckObject:
                      transform_changed: bool = True):
         mc = bpy.context.window_manager.stukach_check_props
         self._core_snap = None   # new update cycle — rebuild lazily on first core check
+        self._stamp = None       # any refresh invalidates the reuse stamp
 
         if topo_changed:
             for d in self.MESH_DATAS:
@@ -447,6 +451,17 @@ class StukachCheckObject:
 
     def is_updated_datas(self, bm):
         return any(getattr(self, f"_{d}") != len(getattr(bm, d)) for d in self.MESH_DATAS)
+
+    def reapply_ignores(self):
+        """Refresh the ignore flags of a reused object without re-running checks.
+
+        The per-object ignore list can change between RUNs while the geometry
+        does not, so a reused object must still pick up ``_ac_ignore`` edits.
+        """
+        for name, checker in self._checks.items():
+            _apply_obj_ignore(checker, self._object, name)
+            checker._gpu_dirty = True
+            checker._uv_gpu_dirty = True
 
 
 def auto_advance(context):
@@ -970,7 +985,9 @@ class StukachCheck:
         for i, obj in enumerate(mesh_objs):
             if obj not in cls.objects:
                 try:
-                    cls.objects[obj] = StukachCheckObject(obj)
+                    mco = StukachCheckObject(obj)
+                    cls._store_stamp(obj, mco)
+                    cls.objects[obj] = mco
                 except Exception as e:
                     alog(f"[AssetChecker] Error adding {obj.name}: {e}")
             if wm is not None:
@@ -1000,7 +1017,9 @@ class StukachCheck:
         for i, obj in enumerate(mesh_objs):
             if obj not in cls.objects:
                 try:
-                    cls.objects[obj] = StukachCheckObject(obj)
+                    mco = StukachCheckObject(obj)
+                    cls._store_stamp(obj, mco)
+                    cls.objects[obj] = mco
                 except Exception as e:
                     alog(f"[AssetChecker] Error adding {obj.name}: {e}")
             if wm is not None:
@@ -1024,7 +1043,9 @@ class StukachCheck:
     def add_check_object(cls):
         for o in bpy.context.selected_objects:
             if o.type == "MESH" and o not in cls.objects:
-                cls.objects[o] = StukachCheckObject(o)
+                mco = StukachCheckObject(o)
+                cls._store_stamp(o, mco)
+                cls.objects[o] = mco
         # Re-run inter-object Z-fighting when tracked set changes
         try:
             cls._run_inter_object_z_fighting()
@@ -1322,6 +1343,7 @@ class StukachCheck:
                     _apply_obj_ignore(checker, mc_obj._object, name)
                     checker._gpu_dirty = True
                     checker._uv_gpu_dirty = True
+                    cls._store_stamp(mc_obj._object, mc_obj)
                 except Exception as e:
                     alog(f"[AssetChecker] Update error in {name}: {e}")
 
@@ -1555,13 +1577,131 @@ class StukachCheck:
     # in small timer batches; counters fill in as the queue drains.
     _validation_queue: list = []
 
+    # ── Cross-RUN object reuse ─────────────────────────────────────────────
+    # A second RUN on an unchanged scene reuses the previous StukachCheckObject
+    # (checkers, counters, cached bmesh, lazy snapshot) instead of rebuilding
+    # it.  The decision uses a content stamp: a digest of the geometry/UV
+    # arrays plus the RNA signatures the count-based _mesh_key misses (moved
+    # vertices with unchanged counts, UV edits, materials, modifiers, groups,
+    # attributes, parents, collections), the enabled check set and the scene
+    # name census.
+    @staticmethod
+    def _object_stamp(obj):
+        """Content stamp of one mesh object (see StukachCheck reuse notes)."""
+        import hashlib as _hl
+        import numpy as _np
+
+        me = obj.data
+        nv, ne, nf, nl = (len(me.vertices), len(me.edges),
+                          len(me.polygons), len(me.loops))
+        h = _hl.blake2b(digest_size=16)
+        h.update(_np.array([nv, ne, nf, nl], dtype=_np.int64).tobytes())
+
+        co = _np.empty(nv * 3, dtype=_np.float64)
+        me.vertices.foreach_get("co", co)
+        h.update(co.tobytes())
+        ev = _np.empty(ne * 2, dtype=_np.int64)
+        me.edges.foreach_get("vertices", ev)
+        h.update(ev.tobytes())
+        sharp = _np.empty(ne, dtype=bool)
+        me.edges.foreach_get("use_edge_sharp", sharp)
+        h.update(sharp.tobytes())
+        starts = _np.empty(nf, dtype=_np.int64)
+        totals = _np.empty(nf, dtype=_np.int64)
+        me.polygons.foreach_get("loop_start", starts)
+        me.polygons.foreach_get("loop_total", totals)
+        h.update(starts.tobytes())
+        h.update(totals.tobytes())
+        loops = _np.empty(nl, dtype=_np.int64)
+        me.loops.foreach_get("vertex_index", loops)
+        h.update(loops.tobytes())
+        mats = _np.empty(nf, dtype=_np.int64)
+        me.polygons.foreach_get("material_index", mats)
+        h.update(mats.tobytes())
+        smooth = _np.empty(nf, dtype=bool)
+        me.polygons.foreach_get("use_smooth", smooth)
+        h.update(smooth.tobytes())
+
+        uv = me.uv_layers.active
+        if uv is None:
+            h.update(b"nouv")
+        else:
+            h.update(uv.name.encode("utf-8", "replace"))
+            uvs = _np.empty(nl * 2, dtype=_np.float64)
+            uv.data.foreach_get("uv", uvs)
+            h.update(uvs.tobytes())
+        h.update(b"cnd" if getattr(me, "has_custom_normals", False) else b"-")
+
+        try:
+            matsig = tuple(s.material.name if s.material else ""
+                           for s in obj.material_slots)
+        except Exception:
+            matsig = ()
+        modsig = tuple((m.name, m.type, bool(m.show_viewport))
+                       for m in obj.modifiers)
+        vgsig = tuple(g.name for g in obj.vertex_groups)
+        try:
+            attrsig = tuple((a.name, a.domain, a.data_type)
+                            for a in me.attributes)
+        except Exception:
+            attrsig = ()
+        par = obj.parent
+        parentsig = (par.name, par.type) if par is not None else ("", "")
+        colsig = tuple(sorted(c.name for c in obj.users_collection))
+        h.update(repr((matsig, modsig, vgsig, attrsig, parentsig,
+                       colsig)).encode("utf-8", "replace"))
+        return h.hexdigest()
+
+    @staticmethod
+    def _scene_census():
+        """Scene-wide name census (``duplicated_names`` reads it)."""
+        try:
+            names = {}
+            for o in bpy.context.scene.objects:
+                names[o.name] = names.get(o.name, 0) + 1
+            return tuple(sorted(names.items()))
+        except Exception:
+            return ()
+
+    @staticmethod
+    def _checkset_key():
+        """The enabled check set a rebuilt object's results correspond to."""
+        try:
+            from .properties import category_enabled
+            mc = bpy.context.window_manager.stukach_check_props
+        except Exception:
+            return ()
+        out = []
+        for name in CHECK_TYPES:
+            try:
+                if getattr(mc, name, False) and category_enabled(name):
+                    out.append(name)
+            except Exception:
+                pass
+        return tuple(sorted(out))
+
+    @classmethod
+    def _store_stamp(cls, obj, mco, checkset=None, census=None):
+        try:
+            mco._stamp = (cls._object_stamp(obj),
+                          checkset if checkset is not None else cls._checkset_key(),
+                          census if census is not None else cls._scene_census())
+        except Exception:
+            mco._stamp = None
+
     @classmethod
     def start_progressive_validation(cls, objects):
-        cls.objects.clear()
         cls._live_dirty.clear()
         StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
-        cls._validation_queue = [o for o in objects if o not in cls.objects]
+        targets = list(objects)
+        target_set = set(targets)
+        # Keep the previous cycle's objects: unchanged ones are reused by
+        # _validation_flush; entries outside the new target set are dropped.
+        for o in list(cls.objects.keys()):
+            if o not in target_set:
+                cls.remove_check_object(o)
+        cls._validation_queue = targets
         if cls._validation_queue:
             cls._schedule_validation_flush()
 
@@ -1590,6 +1730,8 @@ class StukachCheck:
             pass
         try:
             mc = getattr(bpy.context.window_manager, 'stukach_check_props', None)
+            checkset = cls._checkset_key()
+            census = cls._scene_census()
             batch = 6
             while cls._validation_queue and batch > 0:
                 o = cls._validation_queue.pop(0)
@@ -1597,8 +1739,24 @@ class StukachCheck:
                     o.name    # ReferenceError if deleted while queued
                 except ReferenceError:
                     continue
-                cls.objects[o] = StukachCheckObject(o)
-                batch -= 1
+                try:
+                    stamp = (cls._object_stamp(o), checkset, census)
+                except Exception:
+                    stamp = None
+                prev = cls.objects.get(o)
+                if prev is not None and stamp is not None and prev._stamp == stamp:
+                    # Unchanged since the previous RUN — keep the built object
+                    # (checkers, counts, cached bmesh, lazy snapshot); the
+                    # per-object ignore list may have changed, re-apply it.
+                    prev.reapply_ignores()
+                    batch -= 1
+                else:
+                    if prev is not None:
+                        cls.remove_check_object(o)
+                    mco = StukachCheckObject(o)
+                    mco._stamp = stamp
+                    cls.objects[o] = mco
+                    batch -= 1
                 # Progress for the panel slider
                 if mc is not None:
                     total = len(cls.objects) + len(cls._validation_queue)
@@ -1613,8 +1771,14 @@ class StukachCheck:
                 # inter-object z-fighting runs on the completed cycle — the
                 # progressive path never reached it (only Add Scene / Live
                 # did), so a plain RUN showed no inter findings (found live
-                # 2026-10-04: seat vs seat.001 invisible after RUN)
+                # 2026-10-04: seat vs seat.001 invisible after RUN).
+                # Reused objects keep the previous cycle's inter results, so
+                # clear them first or a vanished overlap would stay counted.
                 try:
+                    for mc_obj in cls.objects.values():
+                        chk = mc_obj._checks.get('z_fighting')
+                        if chk is not None:
+                            chk.clear_inter_results()
                     cls._run_inter_object_z_fighting()
                 except Exception as e:
                     alog(f"[AssetChecker] post-validation inter z-fighting: {e}")
@@ -1699,6 +1863,7 @@ class StukachCheck:
                     mc_obj._uv_key = StukachCheckObject._sample_uv_key(bm)
                     mc_obj._name_key = (o.name, o.data.name)
                     mc_obj.update_datas(bm)
+                    cls._store_stamp(o, mc_obj)
                 except ReferenceError:
                     continue
                 except Exception as e:

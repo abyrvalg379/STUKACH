@@ -253,6 +253,15 @@ def unregister():
             pass
     StukachCheck.objects.clear()
 
+    # Close the incremental cache connection before the modules are dropped:
+    # a reload that leaves the old sqlite handle open makes the next module's
+    # store wait out its 30 s busy timeout on every lookup.
+    try:
+        from .incremental_runner import reset as _reset_cache
+        _reset_cache()
+    except Exception:
+        pass
+
     try:
         del bpy.types.Object.stukach_check_statistics
     except Exception:

@@ -1238,6 +1238,7 @@ class ZFighting(BaseCheck):
 
     def _rebuild_edges(self):
         bm = self._parent.bm_object
+        bm.faces.ensure_lookup_table()
         all_faces = set(self._intra_faces_idx) | self._inter_faces_idx
         self._edges_idx = list(
             {e.index for fidx in all_faces for e in bm.faces[fidx].edges}

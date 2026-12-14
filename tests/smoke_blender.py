@@ -344,6 +344,10 @@ def make_garden():
     body.parent = hull
 
     bpy.context.view_layer.update()  # fresh matrix_world for transform keys
+    # Headless smoke has no active object; the addon's depsgraph callback
+    # clears its state when context.object is None, which would defeat the
+    # cross-RUN reuse path.  Give the scene an active object like a GUI run.
+    bpy.context.view_layer.objects.active = bpy.data.objects["ngon_cube_geo"]
     return nan_obj
 
 
@@ -426,6 +430,64 @@ def st_validate():
 def _expect_flag(name, minimum=1):
     expect(max_count(name) >= minimum,
            f"{name} not flagged (expected >= {minimum}, got counts {counts(name)})")
+
+
+def _stamp_parts(obj):
+    me = obj.data
+    try:
+        attrs = tuple((a.name, a.domain, a.data_type) for a in me.attributes)
+    except Exception:
+        attrs = ()
+    return (
+        tuple(s.material.name if s.material else "" for s in obj.material_slots),
+        tuple((m.name, m.type, bool(m.show_viewport)) for m in obj.modifiers),
+        tuple(g.name for g in obj.vertex_groups),
+        attrs,
+        (obj.parent.name, obj.parent.type) if obj.parent is not None else ("", ""),
+        tuple(sorted(c.name for c in obj.users_collection)),
+    )
+
+
+def st_reuse_noop():
+    """A second RUN on an unchanged scene must reuse the built objects and
+    keep every count — the regression guard for cross-RUN reuse."""
+    before = {obj.name: (id(mco), mco._stamp, _stamp_parts(obj))
+              for obj, mco in StukachCheck.objects.items()}
+    counts_before = {obj.name: {k: c.count for k, c in mco._checks.items()}
+                     for obj, mco in StukachCheck.objects.items()}
+    bpy.ops.asset_checker.validate_scene("EXEC_DEFAULT")
+    flush_validation()
+    expect(len(StukachCheck.objects) == len(before),
+           "tracked set changed on a no-op RUN")
+    bad = []
+    for obj, mco in StukachCheck.objects.items():
+        prev = before.get(obj.name)
+        if prev is None:
+            bad.append((obj.name, "new"))
+            continue
+        if prev[0] == id(mco):
+            continue
+        fresh = (StukachCheck._object_stamp(obj), StukachCheck._checkset_key(),
+                 StukachCheck._scene_census())
+        if prev[1] is None or mco._stamp is None:
+            why = "no-stamp"
+        elif prev[1][0] != fresh[0]:
+            parts = [name for name, a, b in zip(
+                ("mat", "mod", "vg", "attr", "parent", "coll"),
+                prev[2], _stamp_parts(obj)) if a != b]
+            why = "content:" + ",".join(parts) if parts else "content:mesh"
+        elif prev[1][1] != fresh[1]:
+            why = "checkset"
+        elif prev[1][2] != fresh[2]:
+            why = "census"
+        else:
+            why = "stored!=prev"
+        bad.append((obj.name, why))
+    expect(not bad, f"no-op RUN rebuilt: {bad[:6]}")
+    counts_after = {obj.name: {k: c.count for k, c in mco._checks.items()}
+                    for obj, mco in StukachCheck.objects.items()}
+    expect(counts_before == counts_after, "counts changed on a no-op RUN")
+    return f"{len(before)} objects reused, counts identical"
 
 
 def st_defects_flagged():
@@ -895,6 +957,7 @@ def main():
 
     make_garden()
     step("validate_scene", st_validate)
+    step("reuse_noop", st_reuse_noop)
     step("defects_flagged", st_defects_flagged)
     step("clean_probes", st_clean_probes)
     step("nan_uv_udim_map", st_nan_uv)
