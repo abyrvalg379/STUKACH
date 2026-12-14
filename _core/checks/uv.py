@@ -593,6 +593,66 @@ def _island_uv_points(snap: MeshSnapshot, max_polys: int, max_uv_verts: int):
     return pts, tiles
 
 
+def _tile_shell_flags(u, v, isl, inv, shell_thr, compute_min,
+                      chunk_pairs=1_500_000):
+    """Vectorized shell-to-shell pass for one UDIM tile.
+
+    u, v — every island corner on the tile, isl — island index per corner.
+    Returns (bad island mask, min cross-island distance² or inf).  Mirrors the
+    reference loop: 27-cell neighbourhood, same-island excluded, both sides
+    of a violating pair are marked."""
+    import numpy as np
+    n = int(u.size)
+    bad = np.zeros((int(isl.max()) + 1) if n else 0, dtype=bool)
+    if n == 0:
+        return bad, float("inf")
+    thr2 = shell_thr * shell_thr
+    cx = np.floor(u * inv).astype(np.int64)
+    cy = np.floor(v * inv).astype(np.int64)
+    off = np.int64(1 << 20)
+    span = np.int64(1 << 21)
+    keys = (cx + off) * span + (cy + off)
+    order = np.argsort(keys, kind="stable")
+    sk = keys[order]
+    su = u[order]
+    sv = v[order]
+    sis = isl[order]
+
+    min_d2 = float("inf")
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            q = keys + np.int64(dx * span + dy)
+            lo = np.searchsorted(sk, q, side="left")
+            hi = np.searchsorted(sk, q, side="right")
+            cnt = hi - lo
+            if not int(cnt.sum()):
+                continue
+            step = max(1, min(4096, int(chunk_pairs // max(1, int(cnt.max())))))
+            for s0 in range(0, n, step):
+                s1 = min(n, s0 + step)
+                c = cnt[s0:s1]
+                tot = int(c.sum())
+                if not tot:
+                    continue
+                st = np.cumsum(c) - c
+                offs = np.arange(tot, dtype=np.int64) - np.repeat(st, c)
+                j = np.repeat(lo[s0:s1], c) + offs
+                i = np.repeat(np.arange(s0, s1, dtype=np.int64), c)
+                d2 = (u[i] - su[j]) ** 2 + (v[i] - sv[j]) ** 2
+                same = isl[i] == sis[j]
+                viol = (~same) & (d2 < thr2)
+                if viol.any():
+                    np.logical_or.at(bad, isl[i[viol]], True)
+                    np.logical_or.at(bad, sis[j[viol]], True)
+                if compute_min:
+                    cross = ~same
+                    if cross.any():
+                        m = float(d2[cross].min())
+                        if m < min_d2:
+                            min_d2 = m
+    return bad, min_d2
+
+
 def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
                            tile_px: int = 8, max_polys: int = 50_000,
                            max_uv_verts: int = 200_000):
@@ -604,8 +664,11 @@ def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
       tile_stats — {tile: {n_islands, n_objects, min_border_px,
         min_shell_px, bad_shell, bad_tile}} for panel rendering.
     Snapshots without usable UVs (or over the guards) simply don't
-    participate."""
+    participate.  The per-tile pass is numpy: sorted cell keys + searchsorted
+    neighbour queries (the z_fighting 0.13.0 recipe) instead of a per-corner
+    Python loop."""
     import math
+    import numpy as np
     findings = {}
     participants = {}   # owner → (island_points, island_tiles)
     for owner, snap in snaps.items():
@@ -625,7 +688,6 @@ def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
     shell_thr = shell_px / tex_size
     tile_thr = tile_px / tex_size
     inv = 1.0 / max(shell_thr, 1e-9)
-    fl = math.floor
 
     # Step 1: group (owner, local island idx) by UDIM tile
     tile_islands = {}
@@ -643,76 +705,67 @@ def check_uv_padding_scene(snaps, tex_size: int = 4096, shell_px: int = 16,
     for tile, refs in tile_islands.items():
         tu, tv = tile
 
-        # spatial hash over all island corners on this tile
-        grid_v = {}
-        for owner, idx in refs:
-            for u, v in participants[owner][0][idx]:
-                key = (int(fl(u * inv)), int(fl(v * inv)))
-                grid_v.setdefault(key, []).append((owner, idx, u, v))
+        u_parts, v_parts, isl_parts = [], [], []
+        for local, (owner, idx) in enumerate(refs):
+            arr = np.asarray(participants[owner][0][idx], dtype=np.float64)
+            u_parts.append(arr[:, 0])
+            v_parts.append(arr[:, 1])
+            isl_parts.append(np.full(arr.shape[0], local, dtype=np.int64))
+        if u_parts:
+            u = np.concatenate(u_parts)
+            v = np.concatenate(v_parts)
+            isl = np.concatenate(isl_parts)
+        else:
+            u = v = np.empty(0)
+            isl = np.empty(0, dtype=np.int64)
 
         has_multi = len(refs) > 1 or (
             len(refs) == 1 and len(participants[refs[0][0]][0]) > 1)
-
-        # shell-to-shell: grid broad-phase + exact distance, min tracking
-        shell_thr_sq = shell_thr * shell_thr
-        total_v = sum(len(participants[owner][0][idx]) for owner, idx in refs)
+        total_v = int(u.size)
         compute_min = has_multi and total_v <= _SHELL_MIN_VERTS_GUARD
-        min_d2 = float("inf")
 
-        if has_multi:
-            for owner_a, idx_a in refs:
-                already_viol = idx_a in bad_shell_map[owner_a]
-                if already_viol and not compute_min:
-                    continue
-                for ua, va in participants[owner_a][0][idx_a]:
-                    gx, gy = int(fl(ua * inv)), int(fl(va * inv))
-                    found_viol = False
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            cell = grid_v.get((gx + dx, gy + dy))
-                            if not cell:
-                                continue
-                            for owner_b, idx_b, ub, vb in cell:
-                                if owner_a == owner_b and idx_a == idx_b:
-                                    continue   # same island
-                                d2 = (ua - ub) ** 2 + (va - vb) ** 2
-                                if compute_min and d2 < min_d2:
-                                    min_d2 = d2
-                                if not already_viol and d2 < shell_thr_sq:
-                                    bad_shell_map[owner_a].add(idx_a)
-                                    bad_shell_map[owner_b].add(idx_b)
-                                    already_viol = True
-                                    if not compute_min:
-                                        found_viol = True
-                                        break
-                            if found_viol:
-                                break
-                        if found_viol:
-                            break
-                    if found_viol:
-                        break
+        # shell-to-shell: vectorized broad phase + exact distance
+        min_d2 = float("inf")
+        if has_multi and total_v:
+            bad_local, min_d2 = _tile_shell_flags(
+                u, v, isl, inv, shell_thr, compute_min)
+            for local in np.nonzero(bad_local)[0]:
+                owner, idx = refs[int(local)]
+                bad_shell_map[owner].add(idx)
 
         tile_min_shell_px = (math.sqrt(min_d2) * tex_size
                              if compute_min and min_d2 < float("inf")
                              else None)
 
-        # tile-border + min-distance tracking (no early break — min wanted)
+        # tile-border: min distance to the tile edge + violation marks
         min_bd_uv = 1.0
-        for owner, idx in refs:
-            violated = idx in bad_tile_map[owner]
-            for u, v in participants[owner][0][idx]:
-                uf, vf = u - tu, v - tv
-                du = uf if uf < 0.5 else 1.0 - uf
-                dv = vf if vf < 0.5 else 1.0 - vf
-                d = du if du < dv else dv
-                if d < min_bd_uv:
-                    min_bd_uv = d
-                d_px = d * tex_size
-                if d_px < owner_min_border[owner]:
-                    owner_min_border[owner] = d_px
-                if not violated and (du < tile_thr or dv < tile_thr):
+        if total_v:
+            uf = u - tu
+            vf = v - tv
+            du = np.where(uf < 0.5, uf, 1.0 - uf)
+            dv = np.where(vf < 0.5, vf, 1.0 - vf)
+            d = np.minimum(du, dv)
+            min_bd_uv = float(d.min())
+            d_px = d * tex_size
+
+            owner_ids = np.empty(total_v, dtype=np.int64)
+            owner_index = {}
+            for local, (owner, _idx) in enumerate(refs):
+                owner_ids[isl == local] = owner_index.setdefault(
+                    owner, len(owner_index))
+            owner_mins = np.full(len(owner_index), np.inf)
+            np.minimum.at(owner_mins, owner_ids, d_px)
+            for owner, oid in owner_index.items():
+                if owner_mins[oid] < owner_min_border[owner]:
+                    owner_min_border[owner] = float(owner_mins[oid])
+
+            near = (du < tile_thr) | (dv < tile_thr)
+            if near.any():
+                bad_tile_local = np.zeros(len(refs), dtype=bool)
+                np.logical_or.at(bad_tile_local, isl, near)
+                for local in np.nonzero(bad_tile_local)[0]:
+                    owner, idx = refs[int(local)]
                     bad_tile_map[owner].add(idx)
-                    violated = True
 
         tile_min_border[tile] = min_bd_uv * tex_size
         tile_min_shell[tile] = tile_min_shell_px
