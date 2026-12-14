@@ -204,6 +204,28 @@ class ASSET_CHECKER_OT_hierarchy_layer_remove(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _viewport_style_updated(self, context):
+    """Redraw 3D viewports and the UV editor when a pipeline color changes.
+
+    The GPU draw handlers read colors from preferences on every redraw, but
+    Blender only tags the area whose button was edited.  Without this callback
+    the new picker value stays invisible in the viewport until an unrelated
+    event forces a full redraw.
+    """
+    try:
+        wm = bpy.context.window_manager
+        windows = tuple(wm.windows) if wm else ()
+    except Exception:
+        windows = ()
+    for win in windows:
+        screen = getattr(win, 'screen', None)
+        if not screen:
+            continue
+        for area in screen.areas:
+            if area.type in ('VIEW_3D', 'IMAGE_EDITOR'):
+                area.tag_redraw()
+
+
 def _uv_padding_settings_update(self, context):
     """Re-run cross-object padding check when any threshold setting changes.
     Called automatically by Blender when uv_padding_shell_px / tile_px /
@@ -301,60 +323,62 @@ class StukachCheckPreferences(AddonPreferences):
     update_result:  StringProperty(name="Update Check Result", default="")
     update_url:     StringProperty(name="Latest Release URL", default="")
 
-    edges_width:   FloatProperty(name="Edges Width",  default=2.0,  min=1.0, max=10.0, subtype="PIXEL")
-    faces_offset:  FloatProperty(name="Faces Offset", default=0.03, min=0.0, max=5.0,  precision=3)
-    edges_alpha:   FloatProperty(name="Edges Alpha",  default=1.0,  min=0.0, max=1.0,  precision=3)
-    faces_alpha:   FloatProperty(name="Faces Alpha",  default=0.4,  min=0.0, max=1.0,  precision=3)
-    point_size:    FloatProperty(name="Vertex Size",  default=10.0, min=0.1, max=20.0, subtype="PIXEL")
-    points_offset: FloatProperty(name="Points Offset",default=0.03, min=0.0, max=5.0,  precision=3)
+    edges_width:   FloatProperty(name="Edges Width",  default=2.0,  min=1.0, max=10.0, subtype="PIXEL", update=_viewport_style_updated)
+    faces_offset:  FloatProperty(name="Faces Offset", default=0.03, min=0.0, max=5.0,  precision=3, update=_viewport_style_updated)
+    edges_alpha:   FloatProperty(name="Edges Alpha",  default=1.0,  min=0.0, max=1.0,  precision=3, update=_viewport_style_updated)
+    faces_alpha:   FloatProperty(name="Faces Alpha",  default=0.4,  min=0.0, max=1.0,  precision=3, update=_viewport_style_updated)
+    point_size:    FloatProperty(name="Vertex Size",  default=10.0, min=0.1, max=20.0, subtype="PIXEL", update=_viewport_style_updated)
+    points_offset: FloatProperty(name="Points Offset",default=0.03, min=0.0, max=5.0,  precision=3, update=_viewport_style_updated)
     overlay_xray:  BoolProperty(name="X-Ray Overlay", default=True,
                                 description="Draw marks through the mesh: faces and points stay visible behind walls. "
-                                            "Turn off to make solid walls hide marks on far-side geometry")
+                                            "Turn off to make solid walls hide marks on far-side geometry",
+                                update=_viewport_style_updated)
 
     # TOPOLOGY
-    non_manifold_color:         FloatVectorProperty(name="Non manifold",         default=(0.02, 1.0,  0.02), min=0.0, max=1.0, size=3, subtype="COLOR")
-    boundary_edges_color:       FloatVectorProperty(name="Boundary edges",       default=(1.0,  0.5,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    isolated_verts_color:       FloatVectorProperty(name="Isolated vertices",    default=(1.0,  1.0,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    duplicate_verts_color:      FloatVectorProperty(name="Duplicate vertices",   default=(1.0,  0.6,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    triangles_color:            FloatVectorProperty(name="Triangles",            default=(0.7,  0.7,  0.02), min=0.0, max=1.0, size=3, subtype="COLOR")
-    ngons_color:                FloatVectorProperty(name="Ngons",                default=(0.7,  0.02, 0.02), min=0.0, max=1.0, size=3, subtype="COLOR")
-    zero_area_color:            FloatVectorProperty(name="Zero-area",            default=(1.0,  0.0,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    z_fighting_color:           FloatVectorProperty(name="Z-Fighting",           default=(1.0,  0.0,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
+    non_manifold_color:         FloatVectorProperty(name="Non manifold",         default=(0.02, 1.0,  0.02), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    boundary_edges_color:       FloatVectorProperty(name="Boundary edges",       default=(1.0,  0.5,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    isolated_verts_color:       FloatVectorProperty(name="Isolated vertices",    default=(1.0,  1.0,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    duplicate_verts_color:      FloatVectorProperty(name="Duplicate vertices",   default=(1.0,  0.6,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    triangles_color:            FloatVectorProperty(name="Triangles",            default=(0.7,  0.7,  0.02), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    ngons_color:                FloatVectorProperty(name="Ngons",                default=(0.7,  0.02, 0.02), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    zero_area_color:            FloatVectorProperty(name="Zero-area",            default=(1.0,  0.0,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    z_fighting_color:           FloatVectorProperty(name="Z-Fighting",           default=(1.0,  0.0,  0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # POLES
-    poles_color:           FloatVectorProperty(name="Poles",           default=(0.25, 0.4,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
+    poles_color:           FloatVectorProperty(name="Poles",           default=(0.25, 0.4,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # TRANSFORMS
-    non_applied_transform_color: FloatVectorProperty(name="Rotation issue",    default=(1.0, 0.0, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR")
-    scale_color:                 FloatVectorProperty(name="Scale issue",        default=(1.0, 0.4, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR")
-    origin_at_zero_color:        FloatVectorProperty(name="Origin not at zero", default=(1.0, 0.8, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR")
-    modifier_stack_color:        FloatVectorProperty(name="Modifier stack",     default=(0.6, 0.0, 1.0), min=0.0, max=1.0, size=3, subtype="COLOR")
+    non_applied_transform_color: FloatVectorProperty(name="Rotation issue",    default=(1.0, 0.0, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    scale_color:                 FloatVectorProperty(name="Scale issue",        default=(1.0, 0.4, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    origin_at_zero_color:        FloatVectorProperty(name="Origin not at zero", default=(1.0, 0.8, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    modifier_stack_color:        FloatVectorProperty(name="Modifier stack",     default=(0.6, 0.0, 1.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
     face_aspect_ratio_threshold: FloatProperty(
         name="Aspect Ratio Threshold",
         description="Quads with ratio longer_side/shorter_side above this value are flagged",
         default=6.0, min=1.5, max=50.0, precision=1,
     )
-    face_aspect_ratio_color:     FloatVectorProperty(name="Face Aspect Ratio",  default=(1.0, 0.85, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR")
+    face_aspect_ratio_color:     FloatVectorProperty(name="Face Aspect Ratio",  default=(1.0, 0.85, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
 # SYMMETRY
-    symmetry_x_color: FloatVectorProperty(name="Symmetry X", default=(1.0,  0.15, 0.15), min=0.0, max=1.0, size=3, subtype="COLOR")
-    symmetry_y_color: FloatVectorProperty(name="Symmetry Y", default=(0.15, 1.0,  0.15), min=0.0, max=1.0, size=3, subtype="COLOR")
-    symmetry_z_color: FloatVectorProperty(name="Symmetry Z", default=(0.15, 0.4,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
+    symmetry_x_color: FloatVectorProperty(name="Symmetry X", default=(1.0,  0.15, 0.15), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    symmetry_y_color: FloatVectorProperty(name="Symmetry Y", default=(0.15, 1.0,  0.15), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    symmetry_z_color: FloatVectorProperty(name="Symmetry Z", default=(0.15, 0.4,  1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # UV
-    uv_single_set_color:    FloatVectorProperty(name="UV Single Set",   default=(0.0, 0.5, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_overlap_color:       FloatVectorProperty(name="UV Overlap",      default=(1.0, 0.2, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_micro_shell_color:   FloatVectorProperty(name="UV Micro-shell",  default=(1.0, 0.0, 0.8),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_texel_density_color: FloatVectorProperty(name="Texel Density",   default=(0.3, 0.9, 0.5),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_stretch_color:       FloatVectorProperty(name="UV Stretch",      default=(1.0, 0.5, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_padding_color:       FloatVectorProperty(name="UV Padding",      default=(1.0, 0.6, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_udim_bounds_color:   FloatVectorProperty(name="UDIM Bounds",     default=(0.7, 0.2, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uv_material_udim_color: FloatVectorProperty(name="Uv Material Udim",   default=(1.0, 0.2, 0.6),  min=0.0, max=1.0, size=3, subtype="COLOR")
+    uv_single_set_color:    FloatVectorProperty(name="UV Single Set",   default=(0.0, 0.5, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_overlap_color:       FloatVectorProperty(name="UV Overlap",      default=(1.0, 0.2, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_micro_shell_color:   FloatVectorProperty(name="UV Micro-shell",  default=(1.0, 0.0, 0.8),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_texel_density_color: FloatVectorProperty(name="Texel Density",   default=(0.3, 0.9, 0.5),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_stretch_color:       FloatVectorProperty(name="UV Stretch",      default=(1.0, 0.5, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_padding_color:       FloatVectorProperty(name="UV Padding",      default=(1.0, 0.6, 0.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_udim_bounds_color:   FloatVectorProperty(name="UDIM Bounds",     default=(0.7, 0.2, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uv_material_udim_color: FloatVectorProperty(name="Uv Material Udim",   default=(1.0, 0.2, 0.6),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # NAMING colors
-    obj_naming_color:  FloatVectorProperty(name="Naming issue",  default=(1.0, 0.5, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR")
-    col_naming_color:  FloatVectorProperty(name="Col naming",    default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR")
-    mat_numbering_color: FloatVectorProperty(name="Mat numbering", default=(1.0, 0.4, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR")
+    obj_naming_color:  FloatVectorProperty(name="Naming issue",  default=(1.0, 0.5, 0.0), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    col_naming_color:  FloatVectorProperty(name="Col naming",    default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    mat_numbering_color: FloatVectorProperty(name="Mat numbering", default=(1.0, 0.4, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    mesh_data_naming_color: FloatVectorProperty(name="Mesh data name", default=(0.85, 0.45, 0.95), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # Validator identity — used in reports and the Copy Summary signature
     validator_name: StringProperty(
@@ -507,23 +531,23 @@ class StukachCheckPreferences(AddonPreferences):
     )
 
     # MATERIALS
-    mat_suffix_color:        FloatVectorProperty(name="Mat suffix",        default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR")
-    mat_assignment_color:    FloatVectorProperty(name="Mat assign",        default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR")
-    missing_textures_color:  FloatVectorProperty(name="Missing textures",  default=(1.0, 0.2, 0.2), min=0.0, max=1.0, size=3, subtype="COLOR")
+    mat_suffix_color:        FloatVectorProperty(name="Mat suffix",        default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    mat_assignment_color:    FloatVectorProperty(name="Mat assign",        default=(0.5, 0.5, 0.5), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    missing_textures_color:  FloatVectorProperty(name="Missing textures",  default=(1.0, 0.2, 0.2), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # CLEANUP
-    unused_data_color: FloatVectorProperty(name="Unused Data", default=(0.6, 0.4, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR")
+    unused_data_color: FloatVectorProperty(name="Unused Data", default=(0.6, 0.4, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # MAYA v1.1.0 PARITY
-    lamina_color:              FloatVectorProperty(name="Lamina",              default=(1.0, 0.1, 0.7),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    zero_length_edges_color:   FloatVectorProperty(name="Zero Length Edges",   default=(1.0, 0.25, 0.25), min=0.0, max=1.0, size=3, subtype="COLOR")
-    starlike_color:            FloatVectorProperty(name="Starlike",            default=(0.1, 0.9, 0.9),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    sharp_edges_not_hard_color: FloatVectorProperty(name="Sharp Edges Not Hard", default=(1.0, 0.55, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR")
-    missing_uvs_color:         FloatVectorProperty(name="Missing UVs",         default=(0.95, 0.85, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR")
-    duplicated_names_color:    FloatVectorProperty(name="Duplicated Names",    default=(1.0, 0.2, 0.2),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    trailing_numbers_color:    FloatVectorProperty(name="Trailing Numbers",    default=(0.9, 0.6, 0.2),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    uncentered_pivots_color:   FloatVectorProperty(name="Uncentered Pivots",   default=(0.8, 0.5, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR")
-    parent_geometry_color:     FloatVectorProperty(name="Parent Geometry",     default=(0.65, 0.85, 0.2), min=0.0, max=1.0, size=3, subtype="COLOR")
+    lamina_color:              FloatVectorProperty(name="Lamina",              default=(1.0, 0.1, 0.7),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    zero_length_edges_color:   FloatVectorProperty(name="Zero Length Edges",   default=(1.0, 0.25, 0.25), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    starlike_color:            FloatVectorProperty(name="Starlike",            default=(0.1, 0.9, 0.9),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    sharp_edges_not_hard_color: FloatVectorProperty(name="Sharp Edges Not Hard", default=(1.0, 0.55, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    missing_uvs_color:         FloatVectorProperty(name="Missing UVs",         default=(0.95, 0.85, 0.1), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    duplicated_names_color:    FloatVectorProperty(name="Duplicated Names",    default=(1.0, 0.2, 0.2),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    trailing_numbers_color:    FloatVectorProperty(name="Trailing Numbers",    default=(0.9, 0.6, 0.2),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    uncentered_pivots_color:   FloatVectorProperty(name="Uncentered Pivots",   default=(0.8, 0.5, 1.0),  min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
+    parent_geometry_color:     FloatVectorProperty(name="Parent Geometry",     default=(0.65, 0.85, 0.2), min=0.0, max=1.0, size=3, subtype="COLOR", update=_viewport_style_updated)
 
     # CHECK THRESHOLDS — count ≤ threshold → yellow dot; count > threshold → red dot
     # Only the three checks that make sense to tune are exposed here.
@@ -814,7 +838,7 @@ class StukachCheckPreferences(AddonPreferences):
             "uv_overlap_color", "uv_micro_shell_color",
             "uv_texel_density_color", "uv_stretch_color", "uv_padding_color",
             "uv_udim_bounds_color", "uv_material_udim_color",
-            "obj_naming_color", "col_naming_color", "mat_numbering_color",
+            "obj_naming_color", "col_naming_color", "mat_numbering_color", "mesh_data_naming_color",
             "mat_suffix_color", "mat_assignment_color", "missing_textures_color",
             "unused_data_color",
             "lamina_color", "zero_length_edges_color", "starlike_color",
