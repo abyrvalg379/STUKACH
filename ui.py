@@ -32,8 +32,8 @@ _ADDON_VERSION = _addon_version()
 
 
 def _MC():
-    """Always returns the current MeshCheck class — safe across hot-reloads."""
-    return _manager_mod.MeshCheck
+    """Always returns the current StukachCheck class — safe across hot-reloads."""
+    return _manager_mod.StukachCheck
 
 # ── Per-check severity ────────────────────────────────────────────────────────
 # BLOCKER  → any count > 0 contributes to CRITICAL status
@@ -149,7 +149,7 @@ _PREFS_THRESHOLDS: frozenset = frozenset({'triangles', 'ngons', 'poles'})
 
 
 def _get_prefs():
-    """Return MeshCheckPreferences or None."""
+    """Return StukachCheckPreferences or None."""
     import bpy
     addon_name = __name__.rsplit(".", 1)[0]
     try:
@@ -171,7 +171,7 @@ def _is_hot(check: str, count: int, prefs=None) -> bool:
 def _get_threshold(check: str, prefs=None) -> int:
     """Return the yellow/red dot threshold for *check*.
 
-    For triangles / ngons / poles the value is read from MeshCheckPreferences
+    For triangles / ngons / poles the value is read from StukachCheckPreferences
     (passed in as *prefs* when available, otherwise fetched from bpy.context).
     All other checks use the hardcoded CHECK_THRESHOLDS table.
     """
@@ -212,17 +212,17 @@ def _get_check_count(mc_obj, check: str) -> int:
     return int(val) if not callable(val) else 0
 
 
-def get_category_status(mesh_check, category: str) -> str:
+def get_category_status(mc, category: str) -> str:
     active_checks = [
         c for c in CHECK_CATEGORIES.get(category, [])
-        if getattr(mesh_check, c, False)
+        if getattr(mc, c, False)
     ]
     if not active_checks:
         return "grey"
 
     total = sum(
         _get_check_count(mc_obj, check)
-        for mc_obj in _manager_mod.MeshCheck.objects.values()
+        for mc_obj in _manager_mod.StukachCheck.objects.values()
         for check in active_checks
     )
 
@@ -248,7 +248,7 @@ def _compute_asset_summary(mc) -> dict:
         for check in checks:
             if not getattr(mc, check, False) or not category_enabled(check):
                 continue
-            total = sum(_get_check_count(mc_obj, check) for mc_obj in _manager_mod.MeshCheck.objects.values())
+            total = sum(_get_check_count(mc_obj, check) for mc_obj in _manager_mod.StukachCheck.objects.values())
             if total == 0:
                 continue
             sev = CHECK_SEVERITY.get(check, "WARNING")
@@ -261,7 +261,7 @@ def _compute_asset_summary(mc) -> dict:
         total_warnings += cat_w
 
     return {
-        "obj_count":       len(_manager_mod.MeshCheck.objects),
+        "obj_count":       len(_manager_mod.StukachCheck.objects),
         "total_blockers":  total_blockers,
         "total_warnings":  total_warnings,
         "total_issues":    total_blockers + total_warnings,
@@ -301,10 +301,10 @@ def _get_asset_status(mc) -> str:
     has_blocker    = False
     has_warning    = False
 
-    if not _manager_mod.MeshCheck.objects and not mc.coordinator_mode:
+    if not _manager_mod.StukachCheck.objects and not mc.coordinator_mode:
         return "none"
 
-    if _manager_mod.MeshCheck.objects:
+    if _manager_mod.StukachCheck.objects:
         for cat_checks in CHECK_CATEGORIES.values():
             for check in cat_checks:
                 if not getattr(mc, check, False) or not category_enabled(check):
@@ -312,7 +312,7 @@ def _get_asset_status(mc) -> str:
                 has_any_active = True
                 total = sum(
                     _get_check_count(mc_obj, check)
-                    for mc_obj in _manager_mod.MeshCheck.objects.values()
+                    for mc_obj in _manager_mod.StukachCheck.objects.values()
                 )
                 if total == 0:
                     continue
@@ -327,9 +327,9 @@ def _get_asset_status(mc) -> str:
     # finished, so an artist mid-production must not see a failed status
     # because of it.  In Coordinator Mode errors escalate to CRITICAL,
     # warnings to REVIEW.  A scan alone can produce a verdict even when
-    # no mesh checks have been run.
+    # no checks have been run.
     if mc.coordinator_mode:
-        hier = _manager_mod.MeshCheck.hierarchy_result
+        hier = _manager_mod.StukachCheck.hierarchy_result
         if hier is not None:
             from .naming import hierarchy_effective_issues
             eff = hierarchy_effective_issues(hier)
@@ -473,7 +473,7 @@ def draw_coordinator_panel(layout, mc, context) -> None:
         off_row.prop(prefs, "points_offset", text="Point Offset")
 
     # ── Export / Pre-flight / Checkpoint ─────────────────────────────────────
-    has_results = bool(_manager_mod.MeshCheck.objects)
+    has_results = bool(_manager_mod.StukachCheck.objects)
     cp_exists   = bool(context.scene.get(_AC_CHECKPOINT_KEY))
 
     exp_box = layout.box()
@@ -505,7 +505,7 @@ def draw_hierarchy_block(layout, mc):
     """Pipeline hierarchy validator — collapsible sub-section.
 
     Renders as a standalone top-level panel block (sibling of the category boxes).
-    *mc* is MeshCheckProperties (WindowManager.mesh_check_props).
+    *mc* is StukachCheckProperties (WindowManager.stukach_check_props).
 
     One display mode: problems only, grouped by asset root — the Outliner
     stays the place for the full tree.  Inside a root, findings collapse
@@ -520,9 +520,9 @@ def draw_hierarchy_block(layout, mc):
         HIER_RULE_LABELS,
         WARNING, ERROR, SEVERITY_ICON,
     )
-    from .manager import MeshCheck
+    from .manager import StukachCheck
 
-    result: HierarchyResult = MeshCheck.hierarchy_result
+    result: HierarchyResult = StukachCheck.hierarchy_result
 
     # Coordinator Lock: fixes and the skeleton generator are artist tools —
     # the curator still gets the summary and the issue list.
@@ -641,7 +641,7 @@ def draw_hierarchy_block(layout, mc):
             row.operator("asset_checker.hierarchy_fix_create_root", text="Create root")
 
     # ── Per-root sections: rule rows expandable to objects ───────────────────
-    collapsed = MeshCheck._hier_collapsed_roots
+    collapsed = StukachCheck._hier_collapsed_roots
     names_in_roots: set = set()
     for root_name in result.asset_roots:
         names = _subtree_names(root_name)
@@ -682,7 +682,7 @@ def draw_hierarchy_block(layout, mc):
                                               -kv[1]["count"]))
         for rule, entry in rules_sorted:
             key = f"{root_name}|{rule}"
-            is_open = key in MeshCheck._hier_expanded_rules
+            is_open = key in StukachCheck._hier_expanded_rules
             grp = layout.row(align=True)
             grp.operator("asset_checker.hierarchy_toggle_rule",
                          text="",
@@ -742,7 +742,7 @@ def _draw_ignore_list_block(layout, mc) -> None:
 
     # Collect (name, obj, ignored_set) for all tracked objects that have ignores
     objects_with_ignores = []
-    for obj in list(_manager_mod.MeshCheck.objects.keys()):
+    for obj in list(_manager_mod.StukachCheck.objects.keys()):
         try:
             name = obj.name
         except ReferenceError:
@@ -818,7 +818,7 @@ def draw_naming_audit_block(layout, mc) -> None:
     """Naming Audit block — scene-wide check, collapsible.
 
     Renders as a standalone top-level panel block (sibling of the category boxes).
-    *mc* is MeshCheckProperties (WindowManager.mesh_check_props).
+    *mc* is StukachCheckProperties (WindowManager.stukach_check_props).
 
     Sections:
       • Header row: collapse toggle · "Naming Audit" label · Run/Re-run · X
@@ -835,7 +835,7 @@ def draw_naming_audit_block(layout, mc) -> None:
 
     if mc is None:
         try:
-            mc = bpy.context.window_manager.mesh_check_props
+            mc = bpy.context.window_manager.stukach_check_props
         except Exception:
             return
 
@@ -897,7 +897,7 @@ def draw_naming_audit_block(layout, mc) -> None:
         if r.severity not in (WARNING, ERROR):
             continue
         agg.setdefault(r.rule, {"sev": r.severity, "items": []})["items"].append(r)
-    expanded_rules = _manager_mod.MeshCheck._naming_expanded_rules
+    expanded_rules = _manager_mod.StukachCheck._naming_expanded_rules
     for rule, entry in sorted(agg.items(),
                               key=lambda kv: (0 if kv[1]["sev"] == ERROR else 1,
                                               -len(kv[1]["items"]))):
@@ -969,7 +969,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
     @staticmethod
     def _draw_score_block(layout, mc):
         """Compact asset summary: scope badge · obj count · issue count · per-category."""
-        if not _manager_mod.MeshCheck.objects:
+        if not _manager_mod.StukachCheck.objects:
             layout.box().label(text="Awaiting suspects.", icon="GHOST_ENABLED")
             return
 
@@ -983,9 +983,9 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
             "none":     "RADIOBUT_OFF",
         }
 
-        scope = _manager_mod.MeshCheck._scope
+        scope = _manager_mod.StukachCheck._scope
         if scope == "COLLECTION":
-            scope_label = _manager_mod.MeshCheck._scope_collection or "COLLECTION"
+            scope_label = _manager_mod.StukachCheck._scope_collection or "COLLECTION"
         elif scope == "SCENE":
             scope_label = "SCENE"
         else:
@@ -1171,7 +1171,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
         all_results = []
         seen_cols: set = set()   # deduplicate collection issues across tracked objects
 
-        for mc_obj in _manager_mod.MeshCheck.objects.values():
+        for mc_obj in _manager_mod.StukachCheck.objects.values():
             if mc.obj_naming:
                 checker = mc_obj._checks.get("obj_naming")
                 if checker and hasattr(checker, "results"):
@@ -1214,7 +1214,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
 
         # Lazy import — avoids stale module-level reference after hot-reload
 
@@ -1267,12 +1267,12 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
             return
 
         # ── Hints — compact, single row when both apply ──────────────────────
-        _hint_restored = _manager_mod.MeshCheck._state_restored and not mc.show_overlay
-        _hint_stale    = _manager_mod.MeshCheck._scene_stale and mc.show_overlay
-        _hint_validating = bool(_manager_mod.MeshCheck._validation_queue)
+        _hint_restored = _manager_mod.StukachCheck._state_restored and not mc.show_overlay
+        _hint_stale    = _manager_mod.StukachCheck._scene_stale and mc.show_overlay
+        _hint_validating = bool(_manager_mod.StukachCheck._validation_queue)
         if _hint_validating:
-            done = len(_manager_mod.MeshCheck.objects)
-            left = len(_manager_mod.MeshCheck._validation_queue)
+            done = len(_manager_mod.StukachCheck.objects)
+            left = len(_manager_mod.StukachCheck._validation_queue)
             total = done + left
             factor = done / total if total else 1.0
             try:
@@ -1311,7 +1311,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
                       if hasattr(mc, c))
         chk_head.label(text="")
         chk_head.operator(
-            "mesh_check.toggle_all_checks",
+            "stukach_check.toggle_all_checks",
             text="",
             icon="CHECKBOX_HLT" if _any_on else "CHECKBOX_DEHLT",
             emboss=False,
@@ -1338,13 +1338,13 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
         mc.draw_options(box)
 
-        if not _manager_mod.MeshCheck.objects:
+        if not _manager_mod.StukachCheck.objects:
             return
 
         # ── Collapsible object-list section header ────────────────────────────
-        n_obj    = len(_manager_mod.MeshCheck.objects)
+        n_obj    = len(_manager_mod.StukachCheck.objects)
         n_issues = 0
-        for _obj, _mc_obj in _manager_mod.MeshCheck.objects.items():
+        for _obj, _mc_obj in _manager_mod.StukachCheck.objects.items():
             try:
                 _obj.name  # probe — raises ReferenceError if removed
             except ReferenceError:
@@ -1361,7 +1361,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
         filter_active = bool(filter_text) or errors_only or (check_filter and check_filter != "__all__")
 
         visible = []
-        for obj, mc_obj in _manager_mod.MeshCheck.objects.items():
+        for obj, mc_obj in _manager_mod.StukachCheck.objects.items():
             try:
                 obj_name = obj.name
             except ReferenceError:
@@ -1412,11 +1412,11 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
             def _stat(o):
                 try:
-                    return bool(o.mesh_check_statistics)
+                    return bool(o.stukach_check_statistics)
                 except ReferenceError:
                     return False
 
-            any_open = any(_stat(o) for o in _manager_mod.MeshCheck.objects)
+            any_open = any(_stat(o) for o in _manager_mod.StukachCheck.objects)
             col_icon = "TRIA_DOWN"   if any_open else "TRIA_RIGHT"
             rrow.operator("asset_checker.collapse_objects", text="",
                           icon=col_icon, emboss=False)
@@ -1431,7 +1431,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
             for obj, mc_obj, obj_name, obj_status in visible:
                 try:
-                    stat = obj.mesh_check_statistics
+                    stat = obj.stukach_check_statistics
                 except ReferenceError:
                     continue
 
@@ -1448,7 +1448,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
                 row = ob_box.row(align=True)
                 row.alert = (obj_status == "critical")
                 tria = "TRIA_DOWN" if stat else "TRIA_RIGHT"
-                row.prop(obj, "mesh_check_statistics",
+                row.prop(obj, "stukach_check_statistics",
                          text=f"{obj_name}  ({n_bad})", icon=tria, emboss=False)
                 rr = row.row(align=True)
                 rr.alignment = "RIGHT"
@@ -1498,7 +1498,7 @@ class ASSET_CHECKER_PT_Panel(bpy.types.Panel):
 
         # ── Export / Pre-flight / Checkpoint ─────────────────────────────────
         from .properties import _AC_CHECKPOINT_KEY
-        has_results = bool(_manager_mod.MeshCheck.objects)
+        has_results = bool(_manager_mod.StukachCheck.objects)
         cp_exists   = bool(context.scene.get(_AC_CHECKPOINT_KEY))
 
         exp_box = layout.box()
@@ -1561,7 +1561,7 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
 
 
 
@@ -1580,10 +1580,10 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
         # ── UV map naming / rename (PROKLADKA-style DCC conventions) ─────────
         # Placed at the very top so it never gets lost under long check/object
         # lists below.
-        if _manager_mod.MeshCheck.objects:
+        if _manager_mod.StukachCheck.objects:
             from collections import Counter
             _names = Counter()
-            for _obj in _manager_mod.MeshCheck.objects:
+            for _obj in _manager_mod.StukachCheck.objects:
                 try:
                     for _l in _obj.data.uv_layers:
                         _names[_l.name] += 1
@@ -1650,14 +1650,14 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
             _total_world = 0.0
             if mc.uv_td_scope_active:
                 _active = context.object
-                _mc_o   = _manager_mod.MeshCheck.objects.get(_active) if _active else None
+                _mc_o   = _manager_mod.StukachCheck.objects.get(_active) if _active else None
                 if _mc_o:
                     _ch = _mc_o._checks.get("uv_texel_density")
                     if _ch:
                         _total_uv    = getattr(_ch, '_uv_area',    0.0)
                         _total_world = getattr(_ch, '_world_area', 0.0)
             else:
-                for _mc_o in _manager_mod.MeshCheck.objects.values():
+                for _mc_o in _manager_mod.StukachCheck.objects.values():
                     _ch = _mc_o._checks.get("uv_texel_density")
                     if _ch:
                         _total_uv    += getattr(_ch, '_uv_area',    0.0)
@@ -1777,14 +1777,14 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
                         _bd_icon = "ERROR" if _bt > 0 else "CHECKMARK"
                         r2.label(text=f"Border: {_mb:.2f}px", icon=_bd_icon)
 
-        if not _manager_mod.MeshCheck.objects:
+        if not _manager_mod.StukachCheck.objects:
             layout.box().label(text="Awaiting suspects.", icon="GHOST_ENABLED")
             return
 
         # ── Collapsible object-list section ──────────────────────────────────
-        n_obj    = len(_manager_mod.MeshCheck.objects)
+        n_obj    = len(_manager_mod.StukachCheck.objects)
         n_issues = sum(
-            1 for mc_obj in _manager_mod.MeshCheck.objects.values()
+            1 for mc_obj in _manager_mod.StukachCheck.objects.values()
             if any(
                 getattr(mc, ch, False) and _get_check_count(mc_obj, ch) > 0
                 for ch in self._UV_CHECKS
@@ -1805,7 +1805,7 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
             cnt.label(text=str(n_issues), icon="ERROR")
 
         if mc.uv_obj_list_open:
-            for obj, mc_obj in _manager_mod.MeshCheck.objects.items():
+            for obj, mc_obj in _manager_mod.StukachCheck.objects.items():
                 try:
                     obj_name = obj.name
                 except ReferenceError:
@@ -1850,7 +1850,7 @@ class ASSET_CHECKER_PT_UV_Panel(bpy.types.Panel):
         # ── Material → UDIM map ──────────────────────────────────────────────
         # Aggregate across all tracked objects
         _agg_mat_tiles: dict = {}
-        for _mc_o in _manager_mod.MeshCheck.objects.values():
+        for _mc_o in _manager_mod.StukachCheck.objects.values():
             for _mat, _tiles in getattr(_mc_o, '_mat_udim_map', {}).items():
                 if _mat not in _agg_mat_tiles:
                     _agg_mat_tiles[_mat] = set()

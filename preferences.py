@@ -209,8 +209,8 @@ def _uv_padding_settings_update(self, context):
     Called automatically by Blender when uv_padding_shell_px / tile_px /
     texture_size is edited in the N-panel or Preferences."""
     try:
-        from .manager import MeshCheck
-        MeshCheck._run_global_uv_padding()
+        from .manager import StukachCheck
+        StukachCheck._run_global_uv_padding()
         scr = getattr(context, 'screen', None)
         if scr:
             for area in scr.areas:
@@ -261,7 +261,7 @@ class ASSET_CHECKER_OT_profile_apply(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class MeshCheckPreferences(AddonPreferences):
+class StukachCheckPreferences(AddonPreferences):
     bl_idname = __name__.rsplit(".", 1)[0]
 
     # Check presets (v1.4.1) — named sets of enabled checks

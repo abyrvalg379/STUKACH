@@ -60,11 +60,11 @@ props_mod = importlib.import_module(MOD + ".properties")
 ui = importlib.import_module(MOD + ".ui")
 naming = importlib.import_module(MOD + ".naming")
 
-MeshCheck = manager.MeshCheck
-MeshCheckObject = manager.MeshCheckObject
+StukachCheck = manager.StukachCheck
+StukachCheckObject = manager.StukachCheckObject
 
 prefs = bpy.context.preferences.addons[MOD].preferences
-mc = bpy.context.window_manager.mesh_check_props
+mc = bpy.context.window_manager.stukach_check_props
 
 # ── Scene helpers ────────────────────────────────────────────────────────────
 
@@ -100,7 +100,7 @@ def ensure_uv(ob, name="UVMap"):
 def counts(check_name):
     """check_name count per tracked object name."""
     out = {}
-    for obj, mco in MeshCheck.objects.items():
+    for obj, mco in StukachCheck.objects.items():
         try:
             out[obj.name] = mco._checks[check_name].count
         except ReferenceError:
@@ -116,17 +116,17 @@ def flush_validation():
     """Run the progressive-validation worker synchronously (timers don't tick
     while our script runs)."""
     guard = 0
-    while MeshCheck._validation_queue and guard < 100000:
-        MeshCheck._validation_flush()
+    while StukachCheck._validation_queue and guard < 100000:
+        StukachCheck._validation_flush()
         guard += 1
-    expect(not MeshCheck._validation_queue, "validation queue not drained")
+    expect(not StukachCheck._validation_queue, "validation queue not drained")
 
 
 def revalidate():
-    """Full re-validation: drop stale bmesh caches, rebuild MeshCheckObjects."""
-    for mco in list(MeshCheck.objects.values()):
+    """Full re-validation: drop stale bmesh caches, rebuild StukachCheckObjects."""
+    for mco in list(StukachCheck.objects.values()):
         mco._drop_cached_bm()
-    MeshCheck.objects.clear()
+    StukachCheck.objects.clear()
     bpy.ops.asset_checker.validate_scene("EXEC_DEFAULT")
     flush_validation()
 
@@ -366,7 +366,7 @@ def st_enable_checks():
         expect(hasattr(prefs, "enable_" + cat), f"prefs missing enable_{cat}")
         setattr(prefs, "enable_" + cat, True)
     for key in manager._AC_CHECK_PROPS:
-        expect(hasattr(mc, key), f"mesh_check_props missing '{key}'")
+        expect(hasattr(mc, key), f"stukach_check_props missing '{key}'")
         setattr(mc, key, True)
     return f"{len(manager._AC_CHECK_PROPS)} checks enabled"
 
@@ -380,12 +380,12 @@ def st_registry_sync():
            "checks without a category in CHECK_CATEGORIES")
     _probe = bmesh_obj("registry_probe_geo", lambda bm: cube_bm(bm, 0.5, (0, 50, 0)))
     add_mat(_probe, "steel_probe_mat")
-    MeshCheck.objects.clear()
-    mco = MeshCheckObject(_probe)
+    StukachCheck.objects.clear()
+    mco = StukachCheckObject(_probe)
     expect(set(mco._checks) == set(core.CHECK_TYPES),
-           "MeshCheckObject did not instantiate every checker")
+           "StukachCheckObject did not instantiate every checker")
     mco._drop_cached_bm()
-    MeshCheck.objects.clear()
+    StukachCheck.objects.clear()
     bpy.data.objects.remove(_probe, do_unlink=True)
     return "42 checks, severity map and categories in sync"
 
@@ -417,7 +417,7 @@ def st_validate():
     garden_names = [o.name for o in bpy.data.objects if o.type == "MESH"]
     bpy.ops.asset_checker.validate_scene("EXEC_DEFAULT")
     flush_validation()
-    tracked = len(MeshCheck.objects)
+    tracked = len(StukachCheck.objects)
     expect(tracked == len(garden_names),
            f"tracked {tracked}, expected {len(garden_names)}")
     return f"{tracked} objects tracked"
@@ -460,7 +460,7 @@ def st_nan_uv():
 
 
 def st_zfighting_inter():
-    MeshCheck._run_inter_object_z_fighting()
+    StukachCheck._run_inter_object_z_fighting()
     a = counts("z_fighting")
     total = sum(a.values())
     expect(total >= 1, f"inter-object z-fighting not flagged: {a}")
@@ -474,7 +474,7 @@ def st_zfighting_inter():
 
 def st_hierarchy():
     result = naming.HierarchyValidator.scan_scene(prefs=prefs)
-    MeshCheck.hierarchy_result = result
+    StukachCheck.hierarchy_result = result
     rules = {i.rule for i in result.issues}
     # structural rules only — naming rules belong to the NAMING category
     # (base_1_geo is a parentless EMPTY, so it classifies as an asset root
@@ -561,7 +561,7 @@ def st_core_parity():
     scene_names = {}
     for o in bpy.context.scene.objects:
         scene_names[o.name] = scene_names.get(o.name, 0) + 1
-    for obj, mc_obj in list(MeshCheck.objects.items()):
+    for obj, mc_obj in list(StukachCheck.objects.items()):
         try:
             me = obj.data
             name = obj.name
@@ -622,7 +622,7 @@ def st_core_parity():
     zf_th = 0.0001 / sl
     zf_snaps = {}
     zf_legacy = {}
-    for obj, mc_obj in MeshCheck.objects.items():
+    for obj, mc_obj in StukachCheck.objects.items():
         try:
             name = obj.name
             chk = mc_obj._checks.get("z_fighting")
@@ -704,7 +704,7 @@ def st_incremental_parity():
     runner.reset()
     try:
         snaps, owners = {}, {}
-        for obj, mc_obj in list(MeshCheck.objects.items()):
+        for obj, mc_obj in list(StukachCheck.objects.items()):
             try:
                 me = obj.data
                 name = obj.name
@@ -853,11 +853,11 @@ def st_reports():
 def st_dead_object_purge():
     probe = bmesh_obj("doomed_geo", lambda bm: cube_bm(bm, 0.3, (0, -50, 0)))
     add_mat(probe, "steel_doomed_mat")
-    MeshCheck.objects[probe] = MeshCheckObject(probe)
+    StukachCheck.objects[probe] = StukachCheckObject(probe)
     bpy.data.objects.remove(probe, do_unlink=True)
-    MeshCheck._purge_dead_objects()
+    StukachCheck._purge_dead_objects()
     alive = set()
-    for o in list(MeshCheck.objects):
+    for o in list(StukachCheck.objects):
         try:
             alive.add(o.name)
         except ReferenceError:

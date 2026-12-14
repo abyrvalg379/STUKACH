@@ -88,12 +88,12 @@ def get_debug_info() -> str:
     Public-safe by design: scene names are masked and no OS username is
     included — this text is meant to be pasted into public issues."""
     import bpy
-    wm_props = bpy.context.window_manager.mesh_check_props
+    wm_props = bpy.context.window_manager.stukach_check_props
     active = [c for c in _AC_CHECK_PROPS if getattr(wm_props, c, False)]
     lines = [
         f"STUKACH v{get_addon_version()}",
         f"Blender {bpy.app.version_string} | {_platform.system()} {_platform.release()} | Python {_platform.python_version()}",
-        f"Mode: {bpy.context.object.mode if bpy.context.object else '?'} | Scope: {MeshCheck._scope} | Tracked: {len(MeshCheck.objects)}",
+        f"Mode: {bpy.context.object.mode if bpy.context.object else '?'} | Scope: {StukachCheck._scope} | Tracked: {len(StukachCheck.objects)}",
         "Active checks: " + (", ".join(active) or "none"),
         "Disabled checks: " + (", ".join(c for c in _AC_CHECK_PROPS
                                         if c not in active) or "none"),
@@ -138,7 +138,7 @@ def _apply_obj_ignore(checker, obj, name: str) -> None:
         pass
 
 
-class MeshCheckObject:
+class StukachCheckObject:
     MESH_DATAS = ('verts', 'edges', 'faces')
 
     # A single check slower than this logs a SLOW line (stall diagnostics)
@@ -360,7 +360,7 @@ class MeshCheckObject:
 
     def update_datas(self, bm, *, uv_changed: bool = True, topo_changed: bool = True,
                      transform_changed: bool = True):
-        mc = bpy.context.window_manager.mesh_check_props
+        mc = bpy.context.window_manager.stukach_check_props
         self._core_snap = None   # new update cycle — rebuild lazily on first core check
 
         if topo_changed:
@@ -426,7 +426,7 @@ class MeshCheckObject:
         # to the end of the cycle (one scene pass instead of one per object).
         if ran_uv_padding:
             try:
-                MeshCheck._request_global_uv_padding()
+                StukachCheck._request_global_uv_padding()
             except Exception as e:
                 alog(f"[AssetChecker] Global UV padding (live) error: {e}")
 
@@ -502,7 +502,7 @@ class ViewportHUD:
         import blf
         ctx = bpy.context
         try:
-            mc = ctx.window_manager.mesh_check_props
+            mc = ctx.window_manager.stukach_check_props
         except Exception:
             return
         if not mc.check_data:
@@ -526,7 +526,7 @@ class ViewportHUD:
         }
 
         # Line 1 — status (only when there is something validated)
-        if MeshCheck.objects:
+        if StukachCheck.objects:
             summary = _compute_asset_summary(mc)
             cls._draw_line(
                 f"STUKACH · {status.upper()} · {summary['total_blockers']}B / {summary['total_warnings']}W",
@@ -535,8 +535,8 @@ class ViewportHUD:
         # Line 2 — the focused finding (set by Sel / Next Issue): shown for a
         # while with a fade-out, never hanging on screen.  A missing stamp
         # counts as fresh (the safe direction is to show, not to hide).
-        finding = getattr(MeshCheck, "_hud_finding", None)
-        at = getattr(MeshCheck, "_hud_finding_at", None)
+        finding = getattr(StukachCheck, "_hud_finding", None)
+        at = getattr(StukachCheck, "_hud_finding_at", None)
         age = (_time.monotonic() - at) if at else 0.0
         if finding and age < cls.FINDING_TTL:
             obj_name, check_name, count = finding
@@ -553,7 +553,7 @@ class ViewportHUD:
                 40)
 
 
-class MeshCheckGPU:
+class StukachCheckGPU:
     _handler = None
     _shader = None
     _batch_cache: dict = {}
@@ -663,13 +663,13 @@ class MeshCheckGPU:
         if not ctx.object:
             return
 
-        mc = ctx.window_manager.mesh_check_props
+        mc = ctx.window_manager.stukach_check_props
         addon_name = __name__.rsplit(".", 1)[0]
         try:
             prefs = ctx.preferences.addons[addon_name].preferences
         except Exception:
             prefs = None
-        if not prefs or not MeshCheck.objects:
+        if not prefs or not StukachCheck.objects:
             gpu.state.depth_test_set('NONE')
             return
 
@@ -688,12 +688,12 @@ class MeshCheckGPU:
         try:
             # Self-heal: a dead reference that slipped past the depsgraph purge
             # would log a draw error on every redraw — drop it here instead.
-            MeshCheck._purge_dead_objects()
+            StukachCheck._purge_dead_objects()
             from .properties import category_enabled
             for check in mc.checker_options:
                 if not getattr(mc, check, False) or not category_enabled(check):
                     continue
-                for mc_obj in MeshCheck.objects.values():
+                for mc_obj in StukachCheck.objects.values():
                     checker = mc_obj._checks.get(check)
                     if not checker:
                         continue
@@ -830,13 +830,13 @@ class UVCheckGPU:
     @classmethod
     def draw(cls):
         ctx = bpy.context
-        mc = ctx.window_manager.mesh_check_props
-        if not MeshCheck.objects:
+        mc = ctx.window_manager.stukach_check_props
+        if not StukachCheck.objects:
             return
         # Self-heal, same as the 3D draw handler: drop dead references before
         # the batches are rebuilt for them.
-        MeshCheck._purge_dead_objects()
-        if not MeshCheck.objects:
+        StukachCheck._purge_dead_objects()
+        if not StukachCheck.objects:
             return
 
         addon_name = __name__.rsplit(".", 1)[0]
@@ -852,7 +852,7 @@ class UVCheckGPU:
         for check in cls._UV_OVERLAY_CHECKS:
             if not getattr(mc, check, False) or not category_enabled(check):
                 continue
-            for mc_obj in MeshCheck.objects.values():
+            for mc_obj in StukachCheck.objects.values():
                 checker = mc_obj._checks.get(check)
                 if not checker:
                     continue
@@ -865,7 +865,7 @@ class UVCheckGPU:
                 if checker.count == 0:
                     continue
 
-                color = MeshCheckGPU.remap_color(prefs, check)
+                color = StukachCheckGPU.remap_color(prefs, check)
 
                 if cached['face']:
                     face_color = (*color[:3], prefs.faces_alpha)
@@ -886,7 +886,7 @@ class UVCheckGPU:
         selected_mat = mc.mat_udim_selected if hasattr(mc, 'mat_udim_selected') else ""
         if selected_mat:
             tiles: set = set()
-            for mc_obj in MeshCheck.objects.values():
+            for mc_obj in StukachCheck.objects.values():
                 tiles.update(mc_obj._mat_udim_map.get(selected_mat, set()))
 
             if tiles:
@@ -917,7 +917,7 @@ class UVCheckGPU:
                     gpu.state.blend_set("NONE")
 
 
-class MeshCheck:
+class StukachCheck:
     _mode = ""
     _scope: str = "SELECTED"          # "SELECTED" | "SCENE" | "COLLECTION"
     _scope_collection: str = ""       # collection name when scope == "COLLECTION"
@@ -933,11 +933,11 @@ class MeshCheck:
 
     @staticmethod
     def poll():
-        mc = bpy.context.window_manager.mesh_check_props
+        mc = bpy.context.window_manager.stukach_check_props
         return mc.check_data and any(getattr(mc, p, False) for p in mc.checker_options)
 
     @classmethod
-    def reset_mesh_check(cls):
+    def reset_checks(cls):
         cls._mode = ""
         cls.objects.clear()
         cls._live_dirty.clear()
@@ -946,7 +946,7 @@ class MeshCheck:
         cls._padding_pending = False
         cls._validation_queue.clear()
         cls._next_issue_ptr = 0
-        MeshCheckGPU._batch_cache.clear()
+        StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
         from .core import (_uv_island_cache, _edit_uv_cache,
                            _uv_padding_tile_stats)
@@ -970,7 +970,7 @@ class MeshCheck:
         for i, obj in enumerate(mesh_objs):
             if obj not in cls.objects:
                 try:
-                    cls.objects[obj] = MeshCheckObject(obj)
+                    cls.objects[obj] = StukachCheckObject(obj)
                 except Exception as e:
                     alog(f"[AssetChecker] Error adding {obj.name}: {e}")
             if wm is not None:
@@ -1000,7 +1000,7 @@ class MeshCheck:
         for i, obj in enumerate(mesh_objs):
             if obj not in cls.objects:
                 try:
-                    cls.objects[obj] = MeshCheckObject(obj)
+                    cls.objects[obj] = StukachCheckObject(obj)
                 except Exception as e:
                     alog(f"[AssetChecker] Error adding {obj.name}: {e}")
             if wm is not None:
@@ -1021,10 +1021,10 @@ class MeshCheck:
         cls._mode = s
 
     @classmethod
-    def add_mesh_check_object(cls):
+    def add_check_object(cls):
         for o in bpy.context.selected_objects:
             if o.type == "MESH" and o not in cls.objects:
-                cls.objects[o] = MeshCheckObject(o)
+                cls.objects[o] = StukachCheckObject(o)
         # Re-run inter-object Z-fighting when tracked set changes
         try:
             cls._run_inter_object_z_fighting()
@@ -1032,13 +1032,13 @@ class MeshCheck:
             alog(f"[AssetChecker] Inter-object Z-fighting error: {e}")
 
     @classmethod
-    def remove_mesh_check_object(cls, o):
+    def remove_check_object(cls, o):
         if o in cls.objects:
             mc_obj = cls.objects[o]
             cls._live_dirty.discard(mc_obj)
             mc_obj._drop_cached_bm()
             for checker in mc_obj._checks.values():
-                MeshCheckGPU._batch_cache.pop(id(checker), None)
+                StukachCheckGPU._batch_cache.pop(id(checker), None)
                 UVCheckGPU._batch_cache.pop(id(checker), None)
             del cls.objects[o]
             # Its old overlap partners may now be clean — inter Z-fighting
@@ -1050,14 +1050,14 @@ class MeshCheck:
         """Drop tracked objects deleted from the scene (dead RNA references).
 
         Safe to call from any entry point (depsgraph callback, draw handler) —
-        every consumer of MeshCheck.objects would otherwise trip over the dead
+        every consumer of StukachCheck.objects would otherwise trip over the dead
         reference one by one.
         """
         for o in list(cls.objects.keys()):
             try:
                 o.name
             except ReferenceError:
-                cls.remove_mesh_check_object(o)
+                cls.remove_check_object(o)
 
     @classmethod
     def reset_mc_objects(cls):
@@ -1067,7 +1067,7 @@ class MeshCheck:
         cls._live_dirty.clear()
         cls._live_repopulate = False
         cls._validation_queue.clear()
-        MeshCheckGPU._batch_cache.clear()
+        StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
         cls._repopulate_by_scope()
 
@@ -1075,12 +1075,15 @@ class MeshCheck:
     def _purge_stale_callbacks(cls):
         """Remove ALL asset_checker depsgraph handlers — including ones left over
         from previous addon reloads that were never properly unregistered.
-        They share the same __qualname__ but are different function objects.
+        Matched by module + function name (not __qualname__) so handlers left
+        by a pre-rename class with the same module/callback name are removed too.
         """
         handlers = bpy.app.handlers.depsgraph_update_post
+        own = cls.callback.__func__
         stale = [
             h for h in handlers
-            if getattr(h, '__qualname__', '') == cls.callback.__qualname__
+            if getattr(h, '__name__', '') == own.__name__
+            and getattr(h, '__module__', '') == own.__module__
         ]
         for h in stale:
             try:
@@ -1105,14 +1108,14 @@ class MeshCheck:
             if col:
                 cls.add_collection_objects_from(col)
             else:
-                cls.add_mesh_check_object()
+                cls.add_check_object()
         else:
-            cls.add_mesh_check_object()
+            cls.add_check_object()
 
     @classmethod
     def remove_callback(cls):
         cls._purge_stale_callbacks()
-        cls.reset_mesh_check()
+        cls.reset_checks()
 
     # Guard for inter-object Z-fighting: skip if total faces exceed this limit
     _INTER_Z_FIGHT_MAX_TOTAL_FACES: int = 500_000
@@ -1127,7 +1130,7 @@ class MeshCheck:
         parallel duplicates).  The addon builds the batch of core snapshots
         and injects the per-pair results back into the checkers."""
         try:
-            mc = bpy.context.window_manager.mesh_check_props
+            mc = bpy.context.window_manager.stukach_check_props
         except Exception:
             return
         if not getattr(mc, 'z_fighting', False):
@@ -1231,7 +1234,7 @@ class MeshCheck:
         and writes the findings back to the per-object checkers; the tile
         statistics go to the module dict the UV panel reads."""
         try:
-            mc = bpy.context.window_manager.mesh_check_props
+            mc = bpy.context.window_manager.stukach_check_props
         except Exception:
             return
         if not getattr(mc, 'uv_padding', False):
@@ -1303,7 +1306,7 @@ class MeshCheck:
                 try:
                     me = mc_obj._object.data
                 except ReferenceError:
-                    cls.remove_mesh_check_object(mc_obj._object)
+                    cls.remove_check_object(mc_obj._object)
                     continue
                 try:
                     # The mesh may have been edited by a fix operator since the
@@ -1313,7 +1316,7 @@ class MeshCheck:
                     if new_key != mc_obj._mesh_key:
                         mc_obj._mesh_key = new_key
                         bm = mc_obj.set_bm_object()
-                        mc_obj._uv_key = MeshCheckObject._sample_uv_key(bm)
+                        mc_obj._uv_key = StukachCheckObject._sample_uv_key(bm)
                     mc_obj._core_snap = None   # per-check fix path: rebuild, never reuse
                     checker.set_datas()
                     _apply_obj_ignore(checker, mc_obj._object, name)
@@ -1343,7 +1346,7 @@ class MeshCheck:
         # re-read here because only its own check was recomputed above.
         try:
             from .naming import NamingMarker
-            mc = bpy.context.window_manager.mesh_check_props
+            mc = bpy.context.window_manager.stukach_check_props
             if getattr(mc, "obj_naming", False):
                 if name != "obj_naming":
                     for mc_obj in cls.objects.values():
@@ -1367,60 +1370,60 @@ class MeshCheck:
     def callback(scene):
         ctx = bpy.context
         if not ctx.object:
-            ctx.window_manager.mesh_check_props.check_data = False
+            ctx.window_manager.stukach_check_props.check_data = False
             # Deleting the active object leaves no context object — purging
             # here too, or dead references survive until the next event and
             # the overlay / inter-object Z-fighting spam errors on redraw.
-            if MeshCheck._mode == "OBJECT":
-                MeshCheck._purge_dead_objects()
+            if StukachCheck._mode == "OBJECT":
+                StukachCheck._purge_dead_objects()
             return
-        mc = ctx.window_manager.mesh_check_props
+        mc = ctx.window_manager.stukach_check_props
         m = ctx.object.mode
-        if m != MeshCheck._mode:
-            MeshCheck.set_mode(m)
-            MeshCheck.reset_mc_objects()
+        if m != StukachCheck._mode:
+            StukachCheck.set_mode(m)
+            StukachCheck.reset_mc_objects()
         if m == "OBJECT":
-            if MeshCheck._scope == "SELECTED":
+            if StukachCheck._scope == "SELECTED":
                 # Track only selected objects; auto-remove when deselected
-                if any(o.type == "MESH" and o not in MeshCheck.objects
+                if any(o.type == "MESH" and o not in StukachCheck.objects
                        for o in ctx.selected_objects):
-                    MeshCheck.add_mesh_check_object()
-                for o in list(MeshCheck.objects.keys()):
+                    StukachCheck.add_check_object()
+                for o in list(StukachCheck.objects.keys()):
                     try:
                         if not o.select_get():
-                            MeshCheck.remove_mesh_check_object(o)
+                            StukachCheck.remove_check_object(o)
                     except ReferenceError:
-                        MeshCheck.remove_mesh_check_object(o)
+                        StukachCheck.remove_check_object(o)
             else:
                 # SCENE / COLLECTION: keep all tracked objects; only purge deleted ones
-                for o in list(MeshCheck.objects.keys()):
+                for o in list(StukachCheck.objects.keys()):
                     try:
                         o.select_get()  # raises ReferenceError if the object was deleted
                     except ReferenceError:
-                        MeshCheck.remove_mesh_check_object(o)
+                        StukachCheck.remove_check_object(o)
 
                 # Stale detection: compare expected mesh count vs currently tracked
                 # (skipped while progressive validation is still filling the list)
                 try:
-                    if not MeshCheck._validation_queue:
-                        if MeshCheck._scope == "SCENE":
+                    if not StukachCheck._validation_queue:
+                        if StukachCheck._scope == "SCENE":
                             expected = sum(1 for o in ctx.scene.objects
                                            if o.type == "MESH")
                         else:
-                            col = bpy.data.collections.get(MeshCheck._scope_collection)
+                            col = bpy.data.collections.get(StukachCheck._scope_collection)
                             expected = sum(1 for o in col.all_objects
                                            if o.type == "MESH") if col else 0
-                        if expected != len(MeshCheck.objects):
+                        if expected != len(StukachCheck.objects):
                             if getattr(mc, 'live_update', False):
                                 # Live: auto-track new objects.  The heavy part
-                                # (MeshCheckObject init runs every enabled check)
+                                # (StukachCheckObject init runs every enabled check)
                                 # is deferred to the timer.
-                                MeshCheck._live_repopulate = True
-                                MeshCheck._schedule_live_flush()
+                                StukachCheck._live_repopulate = True
+                                StukachCheck._schedule_live_flush()
                             else:
-                                MeshCheck._scene_stale = True
+                                StukachCheck._scene_stale = True
                         else:
-                            MeshCheck._scene_stale = False
+                            StukachCheck._scene_stale = False
                 except Exception:
                     pass
 
@@ -1428,22 +1431,22 @@ class MeshCheck:
             # join, delete, booleans…).  Only flag changed objects here —
             # the bmesh rebuild + re-check run in the deferred timer.
             if getattr(mc, 'live_update', False):
-                for o, mc_obj in MeshCheck.objects.items():
+                for o, mc_obj in StukachCheck.objects.items():
                     try:
                         me = o.data
                         if (len(me.vertices), len(me.edges), len(me.polygons)) != mc_obj._mesh_key:
-                            MeshCheck._live_dirty.add(mc_obj)
+                            StukachCheck._live_dirty.add(mc_obj)
                         elif (o.name, me.name) != mc_obj._name_key:
                             # Renames are cheap to detect but drive the naming
                             # checks — re-check via the deferred flush.
-                            MeshCheck._live_dirty.add(mc_obj)
+                            StukachCheck._live_dirty.add(mc_obj)
                     except ReferenceError:
                         continue
-                if MeshCheck._live_dirty:
+                if StukachCheck._live_dirty:
                     # Overlap sets changed (new/edited geometry) — refresh
                     # inter-object Z-fighting after the per-object queue drains.
-                    MeshCheck._inter_zf_pending = True
-                    MeshCheck._schedule_live_flush()
+                    StukachCheck._inter_zf_pending = True
+                    StukachCheck._schedule_live_flush()
 
             # Transform dirty check — cheap matrix reads, safe to run inline.
             # Re-run origin/rotation/scale checks when the object's
@@ -1451,14 +1454,14 @@ class MeshCheck:
             # Guarded by Live: with Live off results stay as of the last RUN
             # (the panel shows the "Scene changed" hint instead).
             if getattr(mc, 'live_update', False):
-                for o, mc_obj in MeshCheck.objects.items():
+                for o, mc_obj in StukachCheck.objects.items():
                     try:
-                        new_tk = MeshCheckObject._sample_transform_key(o)
+                        new_tk = StukachCheckObject._sample_transform_key(o)
                         if new_tk != mc_obj._transform_key:
                             mc_obj._transform_key = new_tk
                             # A moved object changes every overlap it
                             # participates in — inter Z-fighting is stale now.
-                            MeshCheck._inter_zf_pending = True
+                            StukachCheck._inter_zf_pending = True
                             mc_obj.update_datas(
                                 mc_obj.bm_object,
                                 uv_changed=False,
@@ -1469,16 +1472,16 @@ class MeshCheck:
                         alog(f"[AssetChecker] transform dirty check {o.name}: {e}")
                 # The transform path runs inline — nothing else schedules the
                 # deferred flush that drains the pending inter-Z-fighting pass.
-                if MeshCheck._inter_zf_pending:
-                    MeshCheck._schedule_live_flush()
+                if StukachCheck._inter_zf_pending:
+                    StukachCheck._schedule_live_flush()
 
-        elif m == "EDIT" and MeshCheck.poll() and getattr(mc, 'live_update', False):
+        elif m == "EDIT" and StukachCheck.poll() and getattr(mc, 'live_update', False):
             # Only flag objects with geometry updates — the heavy BMesh work
             # runs in the deferred timer (_live_flush).  Building/reading
             # edit-BMeshes and re-running checks inside the depsgraph callback
             # crashed Blender (mid-undo / mid-operator access).
             deps = ctx.evaluated_depsgraph_get()
-            for o, mc_obj in MeshCheck.objects.items():
+            for o, mc_obj in StukachCheck.objects.items():
                 # Updates for one object arrive in arbitrary order and may be
                 # selection/transform-only.  Scan ALL of them for a geometry
                 # update — stopping at the first non-geometry entry silently
@@ -1492,13 +1495,13 @@ class MeshCheck:
                             geo = geo or u.is_updated_geometry
                 except ReferenceError:
                     # Object deleted from the outliner while in edit mode
-                    MeshCheck.remove_mesh_check_object(o)
+                    StukachCheck.remove_check_object(o)
                     continue
                 if geo:
-                    MeshCheck._live_dirty.add(mc_obj)
-            if MeshCheck._live_dirty:
-                MeshCheck._inter_zf_pending = True
-                MeshCheck._schedule_live_flush()
+                    StukachCheck._live_dirty.add(mc_obj)
+            if StukachCheck._live_dirty:
+                StukachCheck._inter_zf_pending = True
+                StukachCheck._schedule_live_flush()
 
     # ── Deferred live refresh ─────────────────────────────────────────────────
     # bpy.app.timers runs at safe points of the main loop: outside depsgraph
@@ -1506,7 +1509,7 @@ class MeshCheck:
     # there, while the depsgraph handler only collects what changed.
 
     _live_flush_pending: bool = False
-    _live_dirty: set = set()      # MeshCheckObject refs needing re-check
+    _live_dirty: set = set()      # StukachCheckObject refs needing re-check
     _live_repopulate: bool = False
     # Inter-object Z-fighting overlap sets are stale (move/edit/delete) —
     # re-run once the live queue drains.
@@ -1547,7 +1550,7 @@ class MeshCheck:
         return None
 
     # ── Progressive validation (Scene / Collection scope) ─────────────────────
-    # Scene-wide RUN used to build every MeshCheckObject synchronously — the
+    # Scene-wide RUN used to build every StukachCheckObject synchronously — the
     # UI froze for the whole pass.  Instead the objects are queued and built
     # in small timer batches; counters fill in as the queue drains.
     _validation_queue: list = []
@@ -1556,7 +1559,7 @@ class MeshCheck:
     def start_progressive_validation(cls, objects):
         cls.objects.clear()
         cls._live_dirty.clear()
-        MeshCheckGPU._batch_cache.clear()
+        StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
         cls._validation_queue = [o for o in objects if o not in cls.objects]
         if cls._validation_queue:
@@ -1576,7 +1579,7 @@ class MeshCheck:
     @classmethod
     def _validation_flush(cls):
         cls._validation_flush_pending = False
-        # Same modal-operator hazard as _live_flush: MeshCheckObject init
+        # Same modal-operator hazard as _live_flush: StukachCheckObject init
         # reads the live edit-BMesh.
         try:
             win = bpy.context.window
@@ -1586,7 +1589,7 @@ class MeshCheck:
         except Exception:
             pass
         try:
-            mc = getattr(bpy.context.window_manager, 'mesh_check_props', None)
+            mc = getattr(bpy.context.window_manager, 'stukach_check_props', None)
             batch = 6
             while cls._validation_queue and batch > 0:
                 o = cls._validation_queue.pop(0)
@@ -1594,7 +1597,7 @@ class MeshCheck:
                     o.name    # ReferenceError if deleted while queued
                 except ReferenceError:
                     continue
-                cls.objects[o] = MeshCheckObject(o)
+                cls.objects[o] = StukachCheckObject(o)
                 batch -= 1
                 # Progress for the panel slider
                 if mc is not None:
@@ -1654,7 +1657,7 @@ class MeshCheck:
         except Exception:
             pass
         try:
-            mc = getattr(bpy.context.window_manager, 'mesh_check_props', None)
+            mc = getattr(bpy.context.window_manager, 'stukach_check_props', None)
             if mc is None or not mc.check_data:
                 cls._live_dirty.clear()
                 cls._live_repopulate = False
@@ -1693,7 +1696,7 @@ class MeshCheck:
                 try:
                     bm = mc_obj.set_bm_object()      # fresh from mesh / edit-mesh
                     mc_obj._mesh_key = (len(bm.verts), len(bm.edges), len(bm.faces))
-                    mc_obj._uv_key = MeshCheckObject._sample_uv_key(bm)
+                    mc_obj._uv_key = StukachCheckObject._sample_uv_key(bm)
                     mc_obj._name_key = (o.name, o.data.name)
                     mc_obj.update_datas(bm)
                 except ReferenceError:
@@ -1825,9 +1828,9 @@ def _ac_save_pre(*args):
         if scene is None:
             return
         wm = getattr(bpy.context, 'window_manager', None)
-        if wm is None or not hasattr(wm, 'mesh_check_props'):
+        if wm is None or not hasattr(wm, 'stukach_check_props'):
             return
-        mc = wm.mesh_check_props
+        mc = wm.stukach_check_props
 
         state: dict = {}
         for key in _AC_ALL_PROPS:
@@ -1853,9 +1856,9 @@ def _ac_load_post(*args):
         raw = scene.get(_AC_STATE_KEY)
 
         wm = getattr(bpy.context, 'window_manager', None)
-        if wm is None or not hasattr(wm, 'mesh_check_props'):
+        if wm is None or not hasattr(wm, 'stukach_check_props'):
             return
-        mc = wm.mesh_check_props
+        mc = wm.stukach_check_props
 
         if not raw:
             # Fresh scene (no saved state): the default-preset prompt may
@@ -1879,7 +1882,7 @@ def _ac_load_post(*args):
         if 'default_preset_asked' not in state:
             mc.default_preset_asked = True
 
-        MeshCheck._state_restored = True
+        StukachCheck._state_restored = True
         apply_startup_mode()   # the startup pref wins over the saved mode
         alog(f"[AssetChecker] Settings restored from '{scene.name}' ({restored} props).")
     except Exception as e:
@@ -1896,9 +1899,9 @@ def apply_startup_mode() -> None:
         if prefs is None:
             return
         wm = getattr(bpy.context, "window_manager", None)
-        if wm is None or not hasattr(wm, "mesh_check_props"):
+        if wm is None or not hasattr(wm, "stukach_check_props"):
             return
-        wm.mesh_check_props.coordinator_mode = bool(
+        wm.stukach_check_props.coordinator_mode = bool(
             getattr(prefs, "start_in_coordinator", False))
     except Exception as e:
         alog(f"apply_startup_mode: {e}")

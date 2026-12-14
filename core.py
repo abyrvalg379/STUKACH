@@ -23,12 +23,12 @@ _UV_STRETCH_MAX_POLYS       = 300_000 # UV stretch guard — numpy-vectorized, h
 _UV_STRETCH_DEFAULT_THRESHOLD = 0.5  # radians ≈ 28°
 
 # Module-level island cache: keyed by (me.as_pointer(), n_loops).
-# Cleared in MeshCheckObject.update_datas() before each validation cycle so
+# Cleared in StukachCheckObject.update_datas() before each validation cycle so
 # UVPaddingCheck and UVUDIMBounds share one computation per update.
 _uv_island_cache: dict = {}
 
 # Per-UDIM-tile statistics produced by the core's cross-object uv_padding
-# rule (scene scope), written by MeshCheck._run_global_uv_padding().
+# rule (scene scope), written by StukachCheck._run_global_uv_padding().
 # Key: (tu, tv) tuple  →  {n_islands, n_objects, min_border_px, bad_shell, bad_tile}
 # Read by ASSET_CHECKER_PT_UV_Panel to show the UDIM Padding Map block.
 _uv_padding_tile_stats: dict = {}
@@ -1129,7 +1129,7 @@ class ZFighting(BaseCheck):
     """Coplanar face overlap — intra-object (self) and inter-object (other tracked meshes).
 
     Intra detection: BVHTree.overlap(self) — faces within the same mesh.
-    Inter detection: run by MeshCheck._run_inter_object_z_fighting() after all
+    Inter detection: run by StukachCheck._run_inter_object_z_fighting() after all
     intra checks complete; results injected via _inter_faces_idx / _inter_object_names.
 
     count = len(intra) + len(inter) so the panel always reflects the full picture.
@@ -1218,7 +1218,7 @@ class ZFighting(BaseCheck):
         self._rebuild_edges()
         self._update_metric_text()
 
-    # ── Called by MeshCheck._run_inter_object_z_fighting() ──────────────────
+    # ── Called by StukachCheck._run_inter_object_z_fighting() ──────────────────
     def add_inter_results(self, face_indices: Set[int], obj_name: str):
         """Inject inter-object Z-fighting results from manager.py."""
         self._inter_faces_idx.update(face_indices)
@@ -1852,7 +1852,7 @@ class UVPaddingCheck(BaseCheck):
     Strangler 5a: detection lives in the vendored core as a scene-scope
     rule (stukach_core.uv.check_uv_padding_scene — islands of ALL tracked
     snapshots grouped by dominant UDIM tile, spatial-hash shell-to-shell
-    pass + analytic tile-border pass).  MeshCheck._run_global_uv_padding()
+    pass + analytic tile-border pass).  StukachCheck._run_global_uv_padding()
     runs the batch after all per-object set_datas() calls and writes the
     finding back here via write_core_results(); set_datas only resets.
 
@@ -1872,7 +1872,7 @@ class UVPaddingCheck(BaseCheck):
 
     def set_datas(self):
         """Reset only — the cross-object result is written per cycle by
-        MeshCheck._run_global_uv_padding() after every set_datas() ran."""
+        StukachCheck._run_global_uv_padding() after every set_datas() ran."""
         self._count            = 0
         self.metric_text       = ""
         self._bad_uv_tris      = []

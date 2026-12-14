@@ -19,9 +19,9 @@ else:
     from . import core, naming, preferences, properties, ui, manager, update_checker
 
 classes = (
-    # NamingEntry must precede MeshCheckPreferences (CollectionProperty type dependency)
+    # NamingEntry must precede StukachCheckPreferences (CollectionProperty type dependency)
     preferences.NamingEntry,
-    # StukachPresetItem must precede MeshCheckPreferences (CollectionProperty type dependency)
+    # StukachPresetItem must precede StukachCheckPreferences (CollectionProperty type dependency)
     preferences.StukachPresetItem,
     # Object naming policy operators
     preferences.ASSET_CHECKER_OT_naming_add_prefix,
@@ -39,11 +39,11 @@ classes = (
     preferences.ASSET_CHECKER_OT_mesh_naming_remove_suffix,
     preferences.ASSET_CHECKER_OT_hierarchy_layer_add,
     preferences.ASSET_CHECKER_OT_hierarchy_layer_remove,
-    preferences.MeshCheckPreferences,
+    preferences.StukachCheckPreferences,
     preferences.ASSET_CHECKER_OT_profile_apply,
-    properties.MESH_CHECK_OT_toggle_category,
-    properties.MESH_CHECK_OT_toggle_all_checks,
-    properties.MESH_CHECK_OT_clear_check_filter,
+    properties.STUKACH_CHECK_OT_toggle_category,
+    properties.STUKACH_CHECK_OT_toggle_all_checks,
+    properties.STUKACH_CHECK_OT_clear_check_filter,
     properties.ASSET_CHECKER_OT_toggle_naming_group,
     properties.ASSET_CHECKER_OT_select_check_elements,
     properties.ASSET_CHECKER_OT_set_td_target,
@@ -91,7 +91,7 @@ classes = (
     properties.ASSET_CHECKER_OT_next_issue,
     properties.ASSET_CHECKER_OT_copy_summary,
     properties.ASSET_CHECKER_OT_uv_rename,
-    properties.MeshCheckProperties,
+    properties.StukachCheckProperties,
     ui.ASSET_CHECKER_PT_Panel,
     ui.ASSET_CHECKER_PT_UV_Panel,
     naming.ASSET_CHECKER_OT_select_object,
@@ -133,10 +133,10 @@ def register():
     except Exception as e:
         print(f"[AssetChecker] HUD register: {e}")
 
-    bpy.types.WindowManager.mesh_check_props = PointerProperty(
-        type=properties.MeshCheckProperties)
+    bpy.types.WindowManager.stukach_check_props = PointerProperty(
+        type=properties.StukachCheckProperties)
 
-    bpy.types.Object.mesh_check_statistics = BoolProperty(
+    bpy.types.Object.stukach_check_statistics = BoolProperty(
         name="Toggle Visibility",
         default=False)
 
@@ -172,7 +172,7 @@ def register():
                 try:
                     flags = json.loads(item.checks_json)
                     lines = ["import bpy",
-                             "mc = bpy.context.window_manager.mesh_check_props"]
+                             "mc = bpy.context.window_manager.stukach_check_props"]
                     for key, val in flags.items():
                         lines.append(f"mc.{key} = {val!r}")
                     dst = os.path.join(_preset_dir(), f"{item.name}.py")
@@ -209,7 +209,7 @@ def unregister():
         print(f"[AssetChecker] unregister update_checker: {e}")
 
     try:
-        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU
+        from .manager import StukachCheck, StukachCheckGPU, UVCheckGPU
     except Exception as e:
         print(f"[AssetChecker] unregister: manager unavailable ({e})")
         for cls in reversed(classes):
@@ -220,16 +220,15 @@ def unregister():
         return
 
     if hasattr(bpy.app.handlers, 'depsgraph_update_post'):
-        if MeshCheck.callback in bpy.app.handlers.depsgraph_update_post:
-            try:
-                bpy.app.handlers.depsgraph_update_post.remove(MeshCheck.callback)
-            except Exception:
-                pass
-
-    if MeshCheckGPU._handler:
         try:
-            bpy.types.SpaceView3D.draw_handler_remove(MeshCheckGPU._handler, 'WINDOW')
-            MeshCheckGPU._handler = None
+            StukachCheck._purge_stale_callbacks()
+        except Exception:
+            pass
+
+    if StukachCheckGPU._handler:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(StukachCheckGPU._handler, 'WINDOW')
+            StukachCheckGPU._handler = None
         except Exception:
             pass
 
@@ -247,19 +246,19 @@ def unregister():
     except Exception:
         pass
 
-    for mc in list(MeshCheck.objects.values()):
+    for mc in list(StukachCheck.objects.values()):
         try:
             mc._drop_cached_bm()
         except Exception:
             pass
-    MeshCheck.objects.clear()
+    StukachCheck.objects.clear()
 
     try:
-        del bpy.types.Object.mesh_check_statistics
+        del bpy.types.Object.stukach_check_statistics
     except Exception:
         pass
     try:
-        del bpy.types.WindowManager.mesh_check_props
+        del bpy.types.WindowManager.stukach_check_props
     except Exception:
         pass
 

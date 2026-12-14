@@ -139,7 +139,7 @@ _CHECK_LABELS: dict = {
 
 
 def enable_depsgraph_handler(self, context):
-    from .manager import MeshCheck
+    from .manager import StukachCheck
     if self.check_data:
         if context.object is None:
             self.check_data = False
@@ -147,17 +147,17 @@ def enable_depsgraph_handler(self, context):
             return
         # Always start fresh in SELECTED scope when pressing Run.
         # Scene / Collection scope is an explicit expansion — not a persistent state.
-        MeshCheck._scope = "SELECTED"
-        MeshCheck._scope_collection = ""
-        MeshCheck.reset_mesh_check()
-        MeshCheck.set_mode(context.object.mode)
-        MeshCheck.add_callback()
+        StukachCheck._scope = "SELECTED"
+        StukachCheck._scope_collection = ""
+        StukachCheck.reset_checks()
+        StukachCheck.set_mode(context.object.mode)
+        StukachCheck.add_callback()
     else:
-        MeshCheck.remove_callback()
+        StukachCheck.remove_callback()
 
 
 def update_overlay(self, context):
-    from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU
+    from .manager import StukachCheck, StukachCheckGPU, UVCheckGPU
     if self.show_overlay and context.object is not None \
             and _default_preset_gate(context, "RUN"):
         # The prompt took over — it re-enables the overlay after the answer.
@@ -166,22 +166,22 @@ def update_overlay(self, context):
         return
     self.check_data = self.show_overlay
     if self.show_overlay:
-        MeshCheck._state_restored = False   # settings consumed — clear the banner
+        StukachCheck._state_restored = False   # settings consumed — clear the banner
         if context.object is None:
             self.show_overlay = False
             return
-        MeshCheckGPU.setup_handler()
+        StukachCheckGPU.setup_handler()
         UVCheckGPU.setup_handler()
     else:
-        MeshCheckGPU.remove_handler()
+        StukachCheckGPU.remove_handler()
         UVCheckGPU.remove_handler()
 
 
 def mc_object_datas_updater(attr):
     def updater(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         if getattr(self, attr):
-            MeshCheck.update_mc_object_datas(attr)
+            StukachCheck.update_mc_object_datas(attr)
         return None
     return updater
 
@@ -250,15 +250,36 @@ def _preset_dir():
 
 
 def apply_preset_file(name: str) -> bool:
-    """Exec a saved preset file — the same .py format the native preset
-    framework writes (mc.<key> = True/False lines)."""
+    """Apply a saved preset file: parse its ``mc.<key> = <literal>`` lines
+    and set the check properties directly.  The file is plain data — the
+    bootstrap line is ignored, so presets written by older versions still load."""
+    import ast
     import os
     path = os.path.join(_preset_dir(), name + ".py")
     if not os.path.isfile(path):
         return False
-    with open(path, "r", encoding="utf-8") as fh:
-        src = fh.read()
-    exec(compile(src, path, "exec"), {"__name__": "__preset__"})
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), path)
+    except (OSError, SyntaxError):
+        return False
+    mc = bpy.context.window_manager.stukach_check_props
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Attribute):
+            continue
+        if target.attr not in _PRESET_VALUE_KEYS:
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except Exception:
+            continue
+        try:
+            setattr(mc, target.attr, value)
+        except Exception:
+            pass
     return True
 
 
@@ -342,7 +363,7 @@ class ASSET_CHECKER_OT_default_preset_prompt(bpy.types.Operator):
 def _dispatch_validation(context, payload: str) -> None:
     """Re-issue the validation entry the prompt intercepted."""
     if payload == "RUN":
-        context.window_manager.mesh_check_props.show_overlay = True
+        context.window_manager.stukach_check_props.show_overlay = True
     elif payload == "SCENE":
         bpy.ops.asset_checker.validate_scene()
     elif payload == "COLLECTION":
@@ -356,7 +377,7 @@ def _default_preset_gate(context, payload: str) -> bool:
     The flag flips the moment the dialog is shown, so concurrent entry points
     can never double-prompt.  Nothing is ever applied silently: without the
     dialog the preset never enters a scene."""
-    mc = context.window_manager.mesh_check_props
+    mc = context.window_manager.stukach_check_props
     if mc.default_preset_asked:
         return False
     prefs = _get_addon_prefs(context)
@@ -446,9 +467,9 @@ class ASSET_CHECKER_OT_preset_add(bpy.types.Operator):
         if not name:
             self.report({'WARNING'}, "Type a preset name")
             return {'CANCELLED'}
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         lines = ["import bpy",
-                 "mc = bpy.context.window_manager.mesh_check_props"]
+                 "mc = bpy.context.window_manager.stukach_check_props"]
         for key in _PRESET_VALUE_KEYS:
             lines.append(f"mc.{key} = {getattr(mc, key, False)!r}")
         dst = os.path.join(_preset_dir(), name + ".py")
@@ -588,8 +609,8 @@ def _uv_rename_items(self, context):
     seen = {key for key, _l, _d in canonical}
     detected = []
     try:
-        from .manager import MeshCheck
-        for obj in MeshCheck.objects:
+        from .manager import StukachCheck
+        for obj in StukachCheck.objects:
             try:
                 uvl = obj.data.uv_layers
             except (ReferenceError, AttributeError):
@@ -622,9 +643,9 @@ def update_face_orientation(self, context):
 
 def update_obj_naming(self, context):
     """Custom updater for obj_naming: clears NamingMarker when check is disabled."""
-    from .manager import MeshCheck
+    from .manager import StukachCheck
     if self.obj_naming:
-        MeshCheck.update_mc_object_datas("obj_naming")
+        StukachCheck.update_mc_object_datas("obj_naming")
         # NamingMarker.update() is called inside update_mc_object_datas
     else:
         try:
@@ -670,14 +691,14 @@ class ASSET_CHECKER_OT_select_check_elements(bpy.types.Operator):
         return {}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
 
         obj = bpy.data.objects.get(self.obj_name)
         if obj is None:
             self.report({'WARNING'}, f"Object '{self.obj_name}' not found")
             return {'CANCELLED'}
 
-        mc_obj = MeshCheck.objects.get(obj)
+        mc_obj = StukachCheck.objects.get(obj)
         if mc_obj is None:
             self.report({'WARNING'}, "Object not tracked — run validation first")
             return {'CANCELLED'}
@@ -750,29 +771,29 @@ class ASSET_CHECKER_OT_select_check_elements(bpy.types.Operator):
         # HUD: show what this finding is in the viewport corner
         try:
             import time as _time
-            from .manager import MeshCheck as _MeshCheck
-            _MeshCheck._hud_finding = (
+            from .manager import StukachCheck as _StukachCheck
+            _StukachCheck._hud_finding = (
                 obj.name,
                 _CHECK_LABELS.get(self.check_name, self.check_name),
                 checker.count,
             )
-            _MeshCheck._hud_finding_at = _time.monotonic()
+            _StukachCheck._hud_finding_at = _time.monotonic()
         except Exception:
             pass
 
         return {'FINISHED'}
 
 
-class MESH_CHECK_OT_toggle_category(bpy.types.Operator):
+class STUKACH_CHECK_OT_toggle_category(bpy.types.Operator):
     """Включить / выключить все чеки категории"""
-    bl_idname = "mesh_check.toggle_category"
+    bl_idname = "stukach_check.toggle_category"
     bl_label = "Toggle Category"
     bl_options = {'REGISTER', 'UNDO'}
 
     category: StringProperty()
 
     def execute(self, context):
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         checks = CHECK_CATEGORIES.get(self.category, ())
         any_on = any(getattr(mc, c, False) for c in checks if hasattr(mc, c))
         for c in checks:
@@ -781,15 +802,15 @@ class MESH_CHECK_OT_toggle_category(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class MESH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
+class STUKACH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
     """All Checks — on / off.  Turning everything off clears the results,
     so the panel goes straight back to the empty state (same as Clear)."""
-    bl_idname = "mesh_check.toggle_all_checks"
+    bl_idname = "stukach_check.toggle_all_checks"
     bl_label = "All Checks"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         checks = [c for checks in CHECK_CATEGORIES.values() for c in checks]
         any_on = any(getattr(mc, c, False) for c in checks if hasattr(mc, c))
         for c in checks:
@@ -798,21 +819,21 @@ class MESH_CHECK_OT_toggle_all_checks(bpy.types.Operator):
         if any_on:
             # all checks are now off — drop the results instead of leaving a
             # panel full of findings nothing would re-validate
-            from .manager import MeshCheck
-            MeshCheck._scope = "SELECTED"
-            MeshCheck._scope_collection = ""
-            MeshCheck.reset_mesh_check()
+            from .manager import StukachCheck
+            StukachCheck._scope = "SELECTED"
+            StukachCheck._scope_collection = ""
+            StukachCheck.reset_checks()
         return {'FINISHED'}
 
 
-class MESH_CHECK_OT_clear_check_filter(bpy.types.Operator):
+class STUKACH_CHECK_OT_clear_check_filter(bpy.types.Operator):
     """Очистить поиск по чекам"""
-    bl_idname = "mesh_check.clear_check_filter"
+    bl_idname = "stukach_check.clear_check_filter"
     bl_label = "Clear Check Search"
     bl_options = {'INTERNAL'}
 
     def execute(self, context):
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         mc.check_filter_text = ""
         return {'FINISHED'}
 
@@ -828,7 +849,7 @@ class ASSET_CHECKER_OT_toggle_naming_group(bpy.types.Operator):
     _GROUPS = {g[1]: g[2] for g in _NAMING_GROUPS}
 
     def execute(self, context):
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         props = self._GROUPS.get(self.group)
         if not props:
             return {'CANCELLED'}
@@ -856,8 +877,8 @@ class ASSET_CHECKER_OT_set_td_target(bpy.types.Operator):
             self.report({'WARNING'}, f"Could not set TD target: {e}")
             return {'CANCELLED'}
         # Re-run TD check to update counts with new target
-        from .manager import MeshCheck
-        MeshCheck.update_mc_object_datas("uv_texel_density")
+        from .manager import StukachCheck
+        StukachCheck.update_mc_object_datas("uv_texel_density")
         return {'FINISHED'}
 
 
@@ -870,7 +891,7 @@ class ASSET_CHECKER_OT_highlight_mat_udim(bpy.types.Operator):
     mat_name: StringProperty(options={'HIDDEN'})
 
     def execute(self, context):
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         # Toggle: clicking the same material deselects it
         mc.mat_udim_selected = "" if mc.mat_udim_selected == self.mat_name else self.mat_name
         # Redraw all UV editors
@@ -916,8 +937,8 @@ def _finish_fix(context):
 
 def _problem_objects(check_name):
     """Yield (obj, mc_obj) pairs where *check_name* has count > 0."""
-    from .manager import MeshCheck
-    for obj, mc_obj in MeshCheck.objects.items():
+    from .manager import StukachCheck
+    for obj, mc_obj in StukachCheck.objects.items():
         ch = mc_obj._checks.get(check_name)
         if ch and ch.count > 0:
             yield obj, mc_obj
@@ -974,7 +995,7 @@ class ASSET_CHECKER_OT_fix_transforms(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         for obj, _ in list(_problem_objects("non_applied_transform")):
             state = _ensure_accessible(context, obj)
@@ -988,7 +1009,7 @@ class ASSET_CHECKER_OT_fix_transforms(bpy.types.Operator):
                 alog(f"[AssetChecker] fix_transforms {obj.name}: {e}")
             finally:
                 _restore_accessible(obj, state)
-        MeshCheck.update_mc_object_datas("non_applied_transform")
+        StukachCheck.update_mc_object_datas("non_applied_transform")
         self.report({'INFO'}, f"Applied rotation to {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1002,7 +1023,7 @@ class ASSET_CHECKER_OT_fix_scale(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         for obj, _ in list(_problem_objects("scale")):
             state = _ensure_accessible(context, obj)
@@ -1016,7 +1037,7 @@ class ASSET_CHECKER_OT_fix_scale(bpy.types.Operator):
                 alog(f"[AssetChecker] fix_scale {obj.name}: {e}")
             finally:
                 _restore_accessible(obj, state)
-        MeshCheck.update_mc_object_datas("scale")
+        StukachCheck.update_mc_object_datas("scale")
         self.report({'INFO'}, f"Applied scale to {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1036,7 +1057,7 @@ class ASSET_CHECKER_OT_fix_merge_by_distance(bpy.types.Operator):
     )
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
 
@@ -1108,8 +1129,8 @@ class ASSET_CHECKER_OT_fix_merge_by_distance(bpy.types.Operator):
             pass
 
         if merged_objs:
-            MeshCheck.update_mc_object_datas("duplicate_verts")
-        MeshCheck.update_mc_object_datas("isolated_verts")
+            StukachCheck.update_mc_object_datas("duplicate_verts")
+        StukachCheck.update_mc_object_datas("isolated_verts")
         self.report({'INFO'},
                     f"Merged by distance on {fixed + merged_objs} object(s)")
         _finish_fix(context)
@@ -1125,7 +1146,7 @@ class ASSET_CHECKER_OT_fix_isolated_verts(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
         if context.mode != 'OBJECT':
@@ -1166,7 +1187,7 @@ class ASSET_CHECKER_OT_fix_isolated_verts(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("isolated_verts")
+        StukachCheck.update_mc_object_datas("isolated_verts")
         self.report({'INFO'}, f"Deleted isolated verts on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1180,7 +1201,7 @@ class ASSET_CHECKER_OT_fix_naming(bpy.types.Operator):
 
     def execute(self, context):
         import re
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         from .naming import get_active_policy
         # policy from Preferences → Naming Policy (first entries win)
         try:
@@ -1208,7 +1229,7 @@ class ASSET_CHECKER_OT_fix_naming(bpy.types.Operator):
                 obj.name = name
                 fixed += 1
 
-        MeshCheck.update_mc_object_datas("obj_naming")
+        StukachCheck.update_mc_object_datas("obj_naming")
         self.report({'INFO'}, f"Renamed {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1224,7 +1245,7 @@ class ASSET_CHECKER_OT_fix_origin(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         for obj, _ in list(_problem_objects("origin_at_zero")):
             state = _ensure_accessible(context, obj)
@@ -1238,7 +1259,7 @@ class ASSET_CHECKER_OT_fix_origin(bpy.types.Operator):
                 alog(f"[AssetChecker] fix_origin {obj.name}: {e}")
             finally:
                 _restore_accessible(obj, state)
-        MeshCheck.update_mc_object_datas("origin_at_zero")
+        StukachCheck.update_mc_object_datas("origin_at_zero")
         self.report({'INFO'}, f"Applied location to {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1252,7 +1273,7 @@ class ASSET_CHECKER_OT_fix_modifier_stack(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
 
@@ -1283,7 +1304,7 @@ class ASSET_CHECKER_OT_fix_modifier_stack(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("modifier_stack")
+        StukachCheck.update_mc_object_datas("modifier_stack")
         self.report({'INFO'}, f"Applied modifiers on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1307,8 +1328,8 @@ class ASSET_CHECKER_OT_fix_mat_suffix(bpy.types.Operator):
                     seen_mats.add(id(mat))
                     fixed += 1
 
-        from .manager import MeshCheck
-        MeshCheck.update_mc_object_datas("mat_suffix")
+        from .manager import StukachCheck
+        StukachCheck.update_mc_object_datas("mat_suffix")
         self.report({'INFO'}, f"Added _mat suffix to {fixed} material(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1322,21 +1343,21 @@ class ASSET_CHECKER_OT_collapse_objects(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from .manager import MeshCheck
-        objects = list(MeshCheck.objects.keys())
+        from .manager import StukachCheck
+        objects = list(StukachCheck.objects.keys())
         if not objects:
             return {'CANCELLED'}
         # If any object is expanded → collapse all; otherwise expand all
         def _stat(o):
             try:
-                return bool(o.mesh_check_statistics)
+                return bool(o.stukach_check_statistics)
             except ReferenceError:
                 return False
 
         any_open = any(_stat(o) for o in objects)
         for o in objects:
             try:
-                o.mesh_check_statistics = not any_open
+                o.stukach_check_statistics = not any_open
             except Exception:
                 pass
         return {'FINISHED'}
@@ -1350,7 +1371,7 @@ class ASSET_CHECKER_OT_fix_zero_area(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
         if context.mode != 'OBJECT':
@@ -1391,7 +1412,7 @@ class ASSET_CHECKER_OT_fix_zero_area(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("zero_area")
+        StukachCheck.update_mc_object_datas("zero_area")
         self.report({'INFO'}, f"Deleted zero-area faces on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1405,7 +1426,7 @@ class ASSET_CHECKER_OT_fix_ngons(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
         if context.mode != 'OBJECT':
@@ -1451,7 +1472,7 @@ class ASSET_CHECKER_OT_fix_ngons(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("ngons")
+        StukachCheck.update_mc_object_datas("ngons")
         self.report({'INFO'}, f"Triangulated ngons on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1465,7 +1486,7 @@ class ASSET_CHECKER_OT_fix_lamina(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
         if context.mode != 'OBJECT':
@@ -1506,7 +1527,7 @@ class ASSET_CHECKER_OT_fix_lamina(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("lamina")
+        StukachCheck.update_mc_object_datas("lamina")
         self.report({'INFO'}, f"Deleted lamina faces on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1520,7 +1541,7 @@ class ASSET_CHECKER_OT_fix_sharp_edges(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         prev_active = context.view_layer.objects.active
         if context.mode != 'OBJECT':
@@ -1566,7 +1587,7 @@ class ASSET_CHECKER_OT_fix_sharp_edges(bpy.types.Operator):
         except Exception:
             pass
 
-        MeshCheck.update_mc_object_datas("sharp_edges_not_hard")
+        StukachCheck.update_mc_object_datas("sharp_edges_not_hard")
         self.report({'INFO'}, f"Marked sharp edges on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1582,7 +1603,7 @@ class ASSET_CHECKER_OT_fix_mat_numbering(bpy.types.Operator):
 
     def execute(self, context):
         import re
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         renamed = 0
         pattern = re.compile(r'\.\d{3}$')
         taken = {m.name for m in bpy.data.materials}
@@ -1605,7 +1626,7 @@ class ASSET_CHECKER_OT_fix_mat_numbering(bpy.types.Operator):
                 taken.add(new_name)
                 renamed += 1
 
-        MeshCheck.update_mc_object_datas("mat_numbering")
+        StukachCheck.update_mc_object_datas("mat_numbering")
         self.report({'INFO'}, f"Renamed {renamed} material(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1619,7 +1640,7 @@ class ASSET_CHECKER_OT_fix_uv_single_set(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         fixed = 0
         for obj, mc_obj in list(_problem_objects("uv_single_set")):
             uvl = obj.data.uv_layers
@@ -1632,7 +1653,7 @@ class ASSET_CHECKER_OT_fix_uv_single_set(bpy.types.Operator):
             fixed += 1
 
         if fixed:
-            MeshCheck.update_mc_object_datas("uv_single_set")
+            StukachCheck.update_mc_object_datas("uv_single_set")
         self.report({'INFO'}, f"Removed extra UV sets on {fixed} object(s)")
         _finish_fix(context)
         return {'FINISHED'}
@@ -1648,8 +1669,8 @@ class ASSET_CHECKER_OT_fix_category(bpy.types.Operator):
     category: StringProperty(options={'HIDDEN'})
 
     def execute(self, context):
-        from .manager import MeshCheck
-        mc     = context.window_manager.mesh_check_props
+        from .manager import StukachCheck
+        mc     = context.window_manager.stukach_check_props
         checks = CHECK_CATEGORIES.get(self.category, ())
         ran    = 0
 
@@ -1659,7 +1680,7 @@ class ASSET_CHECKER_OT_fix_category(bpy.types.Operator):
                 continue
             has_issues = any(
                 mc_obj._checks.get(check) and mc_obj._checks[check].count > 0
-                for mc_obj in MeshCheck.objects.values()
+                for mc_obj in StukachCheck.objects.values()
             )
             if not has_issues:
                 continue
@@ -1679,7 +1700,7 @@ class ASSET_CHECKER_OT_fix_category(bpy.types.Operator):
 # ── Export Report ─────────────────────────────────────────────────────────────
 
 def _get_check_count_for_export(mc_obj, check_name: str) -> int:
-    """Return count for a single check on a single MeshCheckObject (0 if absent)."""
+    """Return count for a single check on a single StukachCheckObject (0 if absent)."""
     ch = mc_obj._checks.get(check_name)
     return ch.count if ch else 0
 
@@ -1734,8 +1755,8 @@ class ASSET_CHECKER_OT_export_report(bpy.types.Operator):
     # ── invoke: open file-save dialog ─────────────────────────────────────────
 
     def invoke(self, context, event):
-        from .manager import MeshCheck
-        if not MeshCheck.objects:
+        from .manager import StukachCheck
+        if not StukachCheck.objects:
             self.report({'WARNING'}, "No validated objects — run STUKACH first")
             return {'CANCELLED'}
 
@@ -1751,18 +1772,18 @@ class ASSET_CHECKER_OT_export_report(bpy.types.Operator):
 
     @staticmethod
     def _build_report(context) -> dict:
-        """Assemble a structured report dict from MeshCheck.objects."""
-        from .manager import MeshCheck, get_addon_version
+        """Assemble a structured report dict from StukachCheck.objects."""
+        from .manager import StukachCheck, get_addon_version
         from .ui import CHECK_SEVERITY, _get_asset_status, _compute_asset_summary
 
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
 
         # Summary
         summary_data = _compute_asset_summary(mc)
         status_str   = _get_asset_status(mc).upper()
 
         objects_list = []
-        for obj, mc_obj in MeshCheck.objects.items():
+        for obj, mc_obj in StukachCheck.objects.items():
             try:
                 obj_name = obj.name
             except ReferenceError:
@@ -1793,7 +1814,7 @@ class ASSET_CHECKER_OT_export_report(bpy.types.Operator):
         prefs = _get_addon_prefs(context)
         if prefs and prefs.preset_active:
             preset_name = prefs.preset_active
-        for obj, mc_obj in MeshCheck.objects.items():
+        for obj, mc_obj in StukachCheck.objects.items():
             try:
                 ignored = get_obj_ignore_list(obj)
             except ReferenceError:
@@ -1807,7 +1828,7 @@ class ASSET_CHECKER_OT_export_report(bpy.types.Operator):
             "scene":   context.scene.name,
             "file":    bpy.data.filepath or "(unsaved)",
             "date":    datetime.now().isoformat(timespec='seconds'),
-            "scope":   MeshCheck._scope,
+            "scope":   StukachCheck._scope,
             "preset":  preset_name,
             "ignored": ignored_lines,
             "hierarchy": _hierarchy_report_block(),
@@ -2025,8 +2046,8 @@ class ASSET_CHECKER_OT_export_report(bpy.types.Operator):
     # ── execute ────────────────────────────────────────────────────────────────
 
     def execute(self, context):
-        from .manager import MeshCheck
-        if not MeshCheck.objects:
+        from .manager import StukachCheck
+        if not StukachCheck.objects:
             self.report({'WARNING'}, "No validated objects — run STUKACH first")
             return {'CANCELLED'}
 
@@ -2063,25 +2084,25 @@ class ASSET_CHECKER_OT_validate_scene(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU, filter_hidden_objects
+        from .manager import StukachCheck, StukachCheckGPU, UVCheckGPU, filter_hidden_objects
         wm = context.window_manager
-        mc = wm.mesh_check_props
+        mc = wm.stukach_check_props
         if _default_preset_gate(context, "SCENE"):
             return {'CANCELLED'}
         if not mc.show_overlay:
             mc.show_overlay = True
         # Always ensure GPU handlers are up (covers post-reload where _handler=None
         # but show_overlay was already True so update_overlay never fired)
-        MeshCheckGPU.setup_handler()
+        StukachCheckGPU.setup_handler()
         UVCheckGPU.setup_handler()
-        MeshCheck._scope = "SCENE"
-        MeshCheck._scope_collection = ""
-        MeshCheck._scene_stale = False
-        MeshCheckGPU._batch_cache.clear()
+        StukachCheck._scope = "SCENE"
+        StukachCheck._scope_collection = ""
+        StukachCheck._scene_stale = False
+        StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
-        # Progressive: queue the objects — MeshCheckObject instances are built
+        # Progressive: queue the objects — StukachCheckObject instances are built
         # in small timer batches so the UI keeps breathing on large scenes.
-        MeshCheck.start_progressive_validation(
+        StukachCheck.start_progressive_validation(
             filter_hidden_objects(
                 [o for o in context.scene.objects if o.type == "MESH"]))
         # scene naming audit rides along (name-only pass, cheaper than a checker)
@@ -2105,22 +2126,22 @@ class ASSET_CHECKER_OT_validate_collection(bpy.types.Operator):
         return context.collection is not None
 
     def execute(self, context):
-        from .manager import MeshCheck, MeshCheckGPU, UVCheckGPU, filter_hidden_objects
+        from .manager import StukachCheck, StukachCheckGPU, UVCheckGPU, filter_hidden_objects
         wm  = context.window_manager
-        mc  = wm.mesh_check_props
+        mc  = wm.stukach_check_props
         col = context.collection
         if _default_preset_gate(context, "COLLECTION"):
             return {'CANCELLED'}
         if not mc.show_overlay:
             mc.show_overlay = True
-        MeshCheckGPU.setup_handler()
+        StukachCheckGPU.setup_handler()
         UVCheckGPU.setup_handler()
-        MeshCheck._scope = "COLLECTION"
-        MeshCheck._scope_collection = col.name
-        MeshCheck._scene_stale = False
-        MeshCheckGPU._batch_cache.clear()
+        StukachCheck._scope = "COLLECTION"
+        StukachCheck._scope_collection = col.name
+        StukachCheck._scene_stale = False
+        StukachCheckGPU._batch_cache.clear()
         UVCheckGPU._batch_cache.clear()
-        MeshCheck.start_progressive_validation(
+        StukachCheck.start_progressive_validation(
             filter_hidden_objects(
                 [o for o in col.all_objects if o.type == "MESH"]))
         # scene naming audit rides along (name-only pass, cheaper than a checker)
@@ -2155,10 +2176,10 @@ class ASSET_CHECKER_OT_clear_validation(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from .manager import MeshCheck
-        MeshCheck._scope = "SELECTED"
-        MeshCheck._scope_collection = ""
-        MeshCheck.reset_mesh_check()
+        from .manager import StukachCheck
+        StukachCheck._scope = "SELECTED"
+        StukachCheck._scope_collection = ""
+        StukachCheck.reset_checks()
         return {'FINISHED'}
 
 
@@ -2174,8 +2195,8 @@ class ASSET_CHECKER_OT_uv_rename(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
-        mc = context.window_manager.mesh_check_props
+        from .manager import StukachCheck
+        mc = context.window_manager.stukach_check_props
         target = mc.uv_rename_target
         if not target:
             self.report({'WARNING'}, "No target name selected")
@@ -2184,7 +2205,7 @@ class ASSET_CHECKER_OT_uv_rename(bpy.types.Operator):
         if mc.uv_rename_all_scene:
             objects = [o for o in context.scene.objects if o.type == 'MESH']
         else:
-            objects = list(MeshCheck.objects)
+            objects = list(StukachCheck.objects)
 
         renamed_layers = 0
         touched = 0
@@ -2231,9 +2252,9 @@ def _validator_label() -> str:
 def _hierarchy_report_block():
     """Hierarchy scan snapshot for reports — None when never scanned.
     Respects per-node ignores (single source of truth for all consumers)."""
-    from .manager import MeshCheck
+    from .manager import StukachCheck
     from .naming import hierarchy_effective_issues
-    hier = MeshCheck.hierarchy_result
+    hier = StukachCheck.hierarchy_result
     if hier is None:
         return None
     eff = hierarchy_effective_issues(hier)
@@ -2269,24 +2290,24 @@ class ASSET_CHECKER_OT_copy_summary(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from .manager import MeshCheck, get_addon_version
+        from .manager import StukachCheck, get_addon_version
         from .ui import CHECK_SEVERITY
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
 
         lines = [f"STUKACH v{get_addon_version()} — validation summary"]
-        n_tracked = len(MeshCheck.objects)
+        n_tracked = len(StukachCheck.objects)
         obj_word = "object" if n_tracked == 1 else "objects"
-        scope = MeshCheck._scope
+        scope = StukachCheck._scope
         if scope == "SCENE":
             lines.append(f"scope: SCENE ({n_tracked} {obj_word})")
         elif scope == "COLLECTION":
-            lines.append(f"scope: {MeshCheck._scope_collection} ({n_tracked} {obj_word})")
+            lines.append(f"scope: {StukachCheck._scope_collection} ({n_tracked} {obj_word})")
         else:
             lines.append(f"scope: SELECTION ({n_tracked} {obj_word})")
 
         rows = []
         total_b = total_w = 0
-        for o, mc_obj in MeshCheck.objects.items():
+        for o, mc_obj in StukachCheck.objects.items():
             try:
                 o.name
             except ReferenceError:
@@ -2433,14 +2454,14 @@ class ASSET_CHECKER_OT_next_issue(bpy.types.Operator):
         return context.mode in {'OBJECT', 'EDIT_MESH'}
 
     def execute(self, context):
-        from .manager import MeshCheck
-        mc = context.window_manager.mesh_check_props
+        from .manager import StukachCheck
+        mc = context.window_manager.stukach_check_props
 
         # Cycle entries: (object, check) PAIRS — every defect type is its own
         # stop, so an object carrying triangles + ngons + poles is visited
         # three times instead of being swallowed by its top finding.
         problems = []
-        for o, mc_obj in MeshCheck.objects.items():
+        for o, mc_obj in StukachCheck.objects.items():
             try:
                 o.name
             except ReferenceError:
@@ -2454,7 +2475,7 @@ class ASSET_CHECKER_OT_next_issue(bpy.types.Operator):
 
         # Hierarchy findings participate too — one stop per object with
         # hierarchy issues (no element framing for those).
-        hier = MeshCheck.hierarchy_result
+        hier = StukachCheck.hierarchy_result
         if hier is not None:
             from .naming import hierarchy_effective_issues
             hier_by_obj: dict = {}
@@ -2474,8 +2495,8 @@ class ASSET_CHECKER_OT_next_issue(bpy.types.Operator):
             return {'CANCELLED'}
 
         problems.sort(key=lambda t: (t[0], t[1]))
-        idx = MeshCheck._next_issue_ptr % len(problems)
-        MeshCheck._next_issue_ptr = idx + 1
+        idx = StukachCheck._next_issue_ptr % len(problems)
+        StukachCheck._next_issue_ptr = idx + 1
         neg_count, name, o, chk_name = problems[idx]
 
         if context.mode != 'OBJECT':
@@ -2487,17 +2508,17 @@ class ASSET_CHECKER_OT_next_issue(bpy.types.Operator):
         # Point every 3D viewport at the DEFECT itself: cycle this check's
         # element list one item per press (object + check pairs stay grouped).
         center = radius = None
-        mc_obj = MeshCheck.objects.get(o)
+        mc_obj = StukachCheck.objects.get(o)
         checker = mc_obj._checks.get(chk_name) if mc_obj else None
         if checker is not None and chk_name != "hierarchy":
             etype, idxs = checker.get_select_data()
             if etype and idxs:
                 pair_key = (name, chk_name)
-                if getattr(MeshCheck, "_cycle_key", None) != pair_key:
-                    MeshCheck._cycle_key = pair_key
-                    MeshCheck._cycle_i = 0
-                sel_idx = idxs[MeshCheck._cycle_i % len(idxs)]
-                MeshCheck._cycle_i += 1
+                if getattr(StukachCheck, "_cycle_key", None) != pair_key:
+                    StukachCheck._cycle_key = pair_key
+                    StukachCheck._cycle_i = 0
+                sel_idx = idxs[StukachCheck._cycle_i % len(idxs)]
+                StukachCheck._cycle_i += 1
                 center, radius = _element_focus(o, etype, sel_idx)
 
         for window in context.window_manager.windows:
@@ -2528,8 +2549,8 @@ class ASSET_CHECKER_OT_next_issue(bpy.types.Operator):
         try:
             import time as _time
             _hud_label = _CHECK_LABELS.get(chk_name, chk_name)
-            MeshCheck._hud_finding = (name, _hud_label, count)
-            MeshCheck._hud_finding_at = _time.monotonic()
+            StukachCheck._hud_finding = (name, _hud_label, count)
+            StukachCheck._hud_finding_at = _time.monotonic()
         except Exception:
             pass
 
@@ -2598,7 +2619,7 @@ class ASSET_CHECKER_OT_fix_unused_data(bpy.types.Operator):
                       icon="LINKED")
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         if not getattr(self, '_plan', None):
             # Direct/script call without the dialog — build the plan here
             self._plan, self._gn_skipped = self._build_plan()
@@ -2646,7 +2667,7 @@ class ASSET_CHECKER_OT_fix_unused_data(bpy.types.Operator):
             if me_users > 1:
                 shared_hits.append(obj_name)
 
-        MeshCheck.update_mc_object_datas("unused_data")
+        StukachCheck.update_mc_object_datas("unused_data")
 
         msg = f"Removed {removed_attrs} attribute(s), {removed_vgroups} empty vgroup(s)."
         if self._gn_skipped:
@@ -2670,7 +2691,7 @@ class ASSET_CHECKER_OT_fix_mesh_data_naming(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         renamed = []
         for obj, mc_obj in list(_problem_objects("mesh_data_naming")):
             checker = mc_obj._checks.get("mesh_data_naming")
@@ -2684,7 +2705,7 @@ class ASSET_CHECKER_OT_fix_mesh_data_naming(bpy.types.Operator):
                 continue
             renamed.append(f"{old} → {obj.data.name}")
 
-        MeshCheck.update_mc_object_datas("mesh_data_naming")
+        StukachCheck.update_mc_object_datas("mesh_data_naming")
 
         if renamed:
             preview = "; ".join(renamed[:5])
@@ -2724,11 +2745,11 @@ class ASSET_CHECKER_OT_preflight_export(bpy.types.Operator):
     def _gather_issues(mc) -> list:
         """Return sorted list of (severity, label, n_objects) for all active checks
         that have at least one issue across tracked objects."""
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         from .ui import CHECK_SEVERITY
 
         tally: dict = {}   # check_name → n objects affected
-        for obj, mc_obj in MeshCheck.objects.items():
+        for obj, mc_obj in StukachCheck.objects.items():
             try:
                 obj.name  # ReferenceError if deleted
             except ReferenceError:
@@ -2758,10 +2779,10 @@ class ASSET_CHECKER_OT_preflight_export(bpy.types.Operator):
     # ── Blender operator methods ──────────────────────────────────────────────
 
     def invoke(self, context, event):
-        from .manager import MeshCheck
-        mc = context.window_manager.mesh_check_props
+        from .manager import StukachCheck
+        mc = context.window_manager.stukach_check_props
 
-        if not MeshCheck.objects:
+        if not StukachCheck.objects:
             self.report({'WARNING'}, "No validation results — run STUKACH first")
             return {'CANCELLED'}
 
@@ -2813,7 +2834,7 @@ class ASSET_CHECKER_OT_preflight_export(bpy.types.Operator):
 
     def execute(self, context):
         # Re-check in case scene changed while dialog was open
-        mc = context.window_manager.mesh_check_props
+        mc = context.window_manager.stukach_check_props
         self._refresh(mc)
         if self._is_blocked:
             self.report(
@@ -2894,8 +2915,8 @@ class ASSET_CHECKER_OT_toggle_ignore(bpy.types.Operator):
         set_obj_ignore_list(obj, ignored)
 
         # Re-run the affected check so the overlay + count update immediately
-        from .manager import MeshCheck
-        MeshCheck.update_mc_object_datas(self.check_name)
+        from .manager import StukachCheck
+        StukachCheck.update_mc_object_datas(self.check_name)
 
         verb = "Ignored" if adding else "Restored"
         self.report({'INFO'}, f"{verb}: {self.check_name} on '{obj.name}'")
@@ -2922,9 +2943,9 @@ class ASSET_CHECKER_OT_clear_ignore_object(bpy.types.Operator):
         set_obj_ignore_list(obj, set())
 
         # Re-run all previously ignored checks
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         for check_name in ignored:
-            MeshCheck.update_mc_object_datas(check_name)
+            StukachCheck.update_mc_object_datas(check_name)
 
         self.report({'INFO'}, f"Cleared {len(ignored)} ignored check(s) on '{obj.name}'")
         return {'FINISHED'}
@@ -2937,12 +2958,12 @@ class ASSET_CHECKER_OT_clear_all_ignores(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .manager import MeshCheck
+        from .manager import StukachCheck
 
         cleared:    set = set()
         total_objs: int = 0
 
-        for obj in list(MeshCheck.objects.keys()):
+        for obj in list(StukachCheck.objects.keys()):
             try:
                 ignored = get_obj_ignore_list(obj)
             except ReferenceError:
@@ -2954,7 +2975,7 @@ class ASSET_CHECKER_OT_clear_all_ignores(bpy.types.Operator):
             total_objs += 1
 
         for check_name in cleared:
-            MeshCheck.update_mc_object_datas(check_name)
+            StukachCheck.update_mc_object_datas(check_name)
 
         self.report({'INFO'}, f"Cleared ignores on {total_objs} object(s)")
         return {'FINISHED'}
@@ -2974,11 +2995,11 @@ def _compute_current_results(mc) -> dict:
           "totals":   {"total": N, "blockers": N, "by_category": {cat: N}},
         }
     """
-    from .manager import MeshCheck
+    from .manager import StukachCheck
     from .ui import CHECK_SEVERITY
 
     obj_results: dict = {}
-    for obj, mc_obj in MeshCheck.objects.items():
+    for obj, mc_obj in StukachCheck.objects.items():
         try:
             name = obj.name
         except ReferenceError:
@@ -3028,11 +3049,11 @@ class ASSET_CHECKER_OT_save_checkpoint(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        from .manager import MeshCheck
-        return bool(MeshCheck.objects)
+        from .manager import StukachCheck
+        return bool(StukachCheck.objects)
 
     def execute(self, context):
-        mc   = context.window_manager.mesh_check_props
+        mc   = context.window_manager.stukach_check_props
         data = _compute_current_results(mc)
         data["timestamp"] = datetime.now().strftime("%Y-%m-%d  %H:%M")
         context.scene[_AC_CHECKPOINT_KEY] = json.dumps(data, ensure_ascii=False)
@@ -3169,7 +3190,7 @@ class ASSET_CHECKER_OT_load_checkpoint(bpy.types.Operator):
 
 # ─────────────────────────────────────────────────────────────────────────────
 
-class MeshCheckProperties(PropertyGroup):
+class StukachCheckProperties(PropertyGroup):
     check_data:   BoolProperty(name="Check Data",   default=False, update=enable_depsgraph_handler)
     show_overlay: BoolProperty(name="Show Overlay", default=False, update=update_overlay)
 
@@ -3467,7 +3488,7 @@ class MeshCheckProperties(PropertyGroup):
         is in the set.  E.g. {'BLOCKER', 'WARNING'} for Coordinator Mode.
         Categories where all checks are filtered out are hidden entirely.
         """
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         from .ui import CHECK_SEVERITY  # lazy import to avoid circular
         addon_name = __name__.rsplit(".", 1)[0]
         try:
@@ -3485,7 +3506,7 @@ class MeshCheckProperties(PropertyGroup):
         srow = layout.row(align=True)
         srow.prop(self, "check_filter_text", text="", icon="VIEWZOOM")
         if ftxt:
-            srow.operator("mesh_check.clear_check_filter", text="", icon="X")
+            srow.operator("stukach_check.clear_check_filter", text="", icon="X")
 
         drew_any = False
         for cat_name, checks in CHECK_CATEGORIES.items():
@@ -3513,11 +3534,11 @@ class MeshCheckProperties(PropertyGroup):
             # Category issue counter — visible while collapsed too, so the
             # whole panel reads like a dashboard without expanding anything.
             cat_issue_count = 0
-            if MeshCheck.objects:
+            if StukachCheck.objects:
                 for c in visible_checks:
                     if not getattr(self, c, False):
                         continue
-                    for mc_obj in MeshCheck.objects.values():
+                    for mc_obj in StukachCheck.objects.values():
                         chk = mc_obj._checks.get(c)
                         if chk is not None:
                             cat_issue_count += chk.count
@@ -3547,13 +3568,13 @@ class MeshCheckProperties(PropertyGroup):
             header.label(text="")
 
             # Fix button — only when at least one fixable check in the category has issues
-            if MeshCheck.objects and not coordinator_lock:
+            if StukachCheck.objects and not coordinator_lock:
                 cat_has_fix = any(
                     _FIX_OPERATORS.get(c)
                     and getattr(self, c, False)
                     and any(
                         mc_obj._checks.get(c) and mc_obj._checks[c].count > 0
-                        for mc_obj in MeshCheck.objects.values()
+                        for mc_obj in StukachCheck.objects.values()
                     )
                     for c in visible_checks
                 )
@@ -3567,7 +3588,7 @@ class MeshCheckProperties(PropertyGroup):
 
             any_on = any(getattr(self, c, False) for c in visible_checks if hasattr(self, c))
             op = header.operator(
-                "mesh_check.toggle_category",
+                "stukach_check.toggle_category",
                 text="",
                 icon="CHECKBOX_HLT" if any_on else "CHECKBOX_DEHLT",
                 emboss=False,
@@ -3627,10 +3648,10 @@ class MeshCheckProperties(PropertyGroup):
                         c.prop(addon_prefs, f"{check}_color", text="")
 
             # ── Inline UV actions: map names + rename (PROKLADKA conventions) ─
-            if cat_name == "UV" and MeshCheck.objects:
+            if cat_name == "UV" and StukachCheck.objects:
                 from collections import Counter
                 _unames = Counter()
-                for _o in MeshCheck.objects:
+                for _o in StukachCheck.objects:
                     try:
                         for _l in _o.data.uv_layers:
                             _unames[_l.name] += 1

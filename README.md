@@ -8,7 +8,7 @@ Pipeline asset validation addon for Blender.
 
 *Документация на русском: [README.ru.md](README.ru.md)*
 
-**Blender 4.2+ (tested on 5.3) · v1.9.3
+**Blender 4.2+ (tested on 5.3) · v1.9.4
 
 **Demo:** [STUKACH_demo.mp4](https://github.com/abyrvalg379/STUKACH/releases/latest/download/STUKACH_demo.mp4) — a full validation run on a test asset: RUN, findings in the panel, per-issue fixes (25 s).
 

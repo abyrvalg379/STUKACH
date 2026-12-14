@@ -102,7 +102,7 @@ NAMING_RULES = {
 # ── Runtime naming policy (populated from preferences at validation time) ─────
 #
 # This is the code-level default — all lists empty = no requirement enforced.
-# Actual values come from MeshCheckPreferences.naming_prefixes / naming_suffixes
+# Actual values come from StukachCheckPreferences.naming_prefixes / naming_suffixes
 # via get_active_policy().  The dict is keyed by asset-type so it can be extended
 # to "material", "collection", "usd_prim" etc. without changing the validator API.
 
@@ -448,7 +448,7 @@ def run_scene_audit(context=None) -> int:
     """Run the scene naming audit against the active policy.
 
     Shared by the manual Run button and the Validate operators (the audit
-    is a name-only pass — cheaper than a mesh checker, so RUN carries it).
+    is a name-only pass — cheaper than a checker, so RUN carries it).
     Returns the blocking (WARNING+ERROR) count.
     """
     try:
@@ -958,7 +958,7 @@ class HierarchyValidator:
                     ))
 
             # WARNING: mesh parented under another mesh — breaks export
-            # hierarchies (parity with the parent_geometry mesh check)
+            # hierarchies (parity with the parent_geometry check)
             if obj.parent is not None and obj.parent.type == 'MESH':
                 issues.append(HierarchyIssue(
                     obj_name=name, severity=WARNING,
@@ -1067,9 +1067,9 @@ class ASSET_CHECKER_OT_scan_hierarchy(bpy.types.Operator):
         except Exception:
             prefs = None
 
-        from .manager import MeshCheck
+        from .manager import StukachCheck
         result = HierarchyValidator.scan_scene(prefs=prefs)
-        MeshCheck.hierarchy_result = result
+        StukachCheck.hierarchy_result = result
 
         if result.is_clean():
             self.report(
@@ -1094,8 +1094,8 @@ class ASSET_CHECKER_OT_toggle_naming_rule(bpy.types.Operator):
     rule: bpy.props.StringProperty()
 
     def execute(self, context):
-        from .manager import MeshCheck
-        expanded = MeshCheck._naming_expanded_rules
+        from .manager import StukachCheck
+        expanded = StukachCheck._naming_expanded_rules
         if self.rule in expanded:
             expanded.discard(self.rule)
         else:
@@ -1112,8 +1112,8 @@ class ASSET_CHECKER_OT_hierarchy_toggle_root(bpy.types.Operator):
     root_name: bpy.props.StringProperty()
 
     def execute(self, context):
-        from .manager import MeshCheck
-        collapsed = MeshCheck._hier_collapsed_roots
+        from .manager import StukachCheck
+        collapsed = StukachCheck._hier_collapsed_roots
         if self.root_name in collapsed:
             collapsed.discard(self.root_name)
         else:
@@ -1130,8 +1130,8 @@ class ASSET_CHECKER_OT_hierarchy_toggle_rule(bpy.types.Operator):
     rule: bpy.props.StringProperty()
 
     def execute(self, context):
-        from .manager import MeshCheck
-        expanded = MeshCheck._hier_expanded_rules
+        from .manager import StukachCheck
+        expanded = StukachCheck._hier_expanded_rules
         if self.rule in expanded:
             expanded.discard(self.rule)
         else:
@@ -1194,14 +1194,14 @@ def _get_addon_prefs_h():
 
 def _hierarchy_rescan(prefs=None):
     """Re-run the hierarchy scan and refresh the panel result."""
-    from .manager import MeshCheck
-    MeshCheck.hierarchy_result = HierarchyValidator.scan_scene(prefs=prefs)
+    from .manager import StukachCheck
+    StukachCheck.hierarchy_result = HierarchyValidator.scan_scene(prefs=prefs)
 
 
 def _hierarchy_fix_targets(rule) -> list:
     """Objects with an effective finding of *rule* (ignores respected)."""
-    from .manager import MeshCheck
-    result = MeshCheck.hierarchy_result
+    from .manager import StukachCheck
+    result = StukachCheck.hierarchy_result
     if result is None:
         return []
     names = {i.obj_name for i in hierarchy_effective_issues(result)
@@ -1311,8 +1311,8 @@ class ASSET_CHECKER_OT_hierarchy_fix_adopt(bpy.types.Operator):
     root_name: bpy.props.StringProperty(name="Target root")
 
     def invoke(self, context, _event):
-        from .manager import MeshCheck
-        result = MeshCheck.hierarchy_result
+        from .manager import StukachCheck
+        result = StukachCheck.hierarchy_result
         self._roots = list(result.asset_roots) if result else []
         if len(self._roots) == 1:
             self.root_name = self._roots[0]
