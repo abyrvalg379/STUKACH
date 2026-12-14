@@ -1079,7 +1079,7 @@ class StukachCheck:
         by a pre-rename class with the same module/callback name are removed too.
         """
         handlers = bpy.app.handlers.depsgraph_update_post
-        own = cls.callback.__func__
+        own = getattr(cls.callback, "__func__", cls.callback)
         stale = [
             h for h in handlers
             if getattr(h, '__name__', '') == own.__name__
