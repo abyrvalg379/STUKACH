@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """stukach_core — DCC-free mesh validation core.
 
 Pure Python (+ numpy where noted). No maya.cmds, no bpy.
@@ -19,4 +19,4 @@ from .verdict import verdict, merge
 __all__ = ["MeshSnapshot", "Finding", "edge_length",
            "RULES", "run_checks", "SCENE_RULES", "run_scene_checks",
            "naming", "verdict", "merge"]
-__version__ = "0.13.8"
+__version__ = "0.13.9"

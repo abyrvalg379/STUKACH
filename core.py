@@ -2315,10 +2315,12 @@ class IsolatedVertices(BaseCheck):
 class DuplicateVertices(BaseCheck):
     """Overlapping vertices within 0.1 mm — would merge on Merge by Distance.
 
-    Only flags doubles WITHIN one connected shell (island of the edge graph).
-    Coincident verts belonging to different shells (bolted plates, stacked
-    parts joined into one object) are intentional hard-surface practice —
-    merging them would weld separate shells, so they are NOT flagged.
+    Flags doubles within one connected shell (island of the edge graph), and
+    coincident pairs where one endpoint is an orphan vertex (belongs to no
+    face — wire/loose geometry).  Coincident verts of different face shells
+    (bolted plates, stacked parts joined into one object) are intentional
+    hard-surface practice — merging them would weld separate shells, so they
+    are NOT flagged.
     """
 
     _MERGE_DIST = 1e-5  # 0.01 mm — only catches truly coincident verts, not just close ones
@@ -2331,7 +2333,8 @@ class DuplicateVertices(BaseCheck):
 
     def set_datas(self):
         # Detection lives in the vendored core (numpy grid, find_doubles
-        # semantics, same-shell filter) — read through the shared snapshot.
+        # semantics, same-shell + orphan-pair filter) — read through the
+        # shared snapshot.
         finding = _ir.cached_rule(
             "duplicate_verts", self._parent.core_snapshot(),
             merge_dist=self._MERGE_DIST)

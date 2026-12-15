@@ -128,13 +128,17 @@ def _islands(snap: MeshSnapshot) -> list:
 
 
 def check_duplicate_verts(snap: MeshSnapshot, merge_dist: float = 1e-5) -> Optional[Finding]:
-    """Overlapping vertices within *merge_dist* that belong to ONE shell.
+    """Overlapping vertices within *merge_dist* that belong to ONE shell, or
+    overlap an ORPHAN vertex (a vertex that belongs to NO face).
 
     Coincident verts of different shells (bolted plates, stacked parts) are
     intentional hard-surface practice and are NOT flagged (Blender-parity).
-    numpy grid hash — no scipy required.  Fast path is an x-sweep (a
-    duplicate pair can never be farther apart than *merge_dist* along an
-    axis); axis-dense meshes fall back to the grid pass."""
+    An orphan point has no shell, so a pair where exactly one endpoint
+    belongs to no face is always flagged — owned by export/wire leftovers
+    and independent of loose-edge island assignment.  numpy grid hash — no
+    scipy required.  Fast path is an x-sweep (a duplicate pair can never be
+    farther apart than *merge_dist* along an axis); axis-dense meshes fall
+    back to the grid pass."""
     import numpy as np
     n = len(snap.points)
     if n < 2:
@@ -182,8 +186,14 @@ def check_duplicate_verts(snap: MeshSnapshot, merge_dist: float = 1e-5) -> Optio
         if not ia.size:
             return None
 
+    has_face = np.zeros(n, dtype=bool)
+    for fvs in snap.face_verts:
+        has_face[list(fvs)] = True
+
     islands = np.asarray(_islands(snap))
-    same = islands[ia] == islands[ib]          # same shell only
+    # same shell, or one endpoint is an orphan (no face) — orphans carry no
+    # shell, so shell filtering must not hide a coincident orphan
+    same = (islands[ia] == islands[ib]) | (has_face[ia] != has_face[ib])
     if not same.any():
         return None
     # find_doubles semantics: the higher index is the copy that merges into
