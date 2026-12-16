@@ -17,7 +17,7 @@ the registry; each DCC layer maps the verdicts onto its own UI.
 | `poles` | INFO | — | N-poles (3 edges) and E-poles (5+) on INTERIOR vertices only. |
 | `isolated_verts` | WARNING | — | Vertices connected to neither an edge nor a face — cleanup leftovers. |
 | `boundary_edges` | WARNING | — | Edges with exactly one adjacent face — open borders of the shell. |
-| `duplicate_verts` | BLOCKER | merge_dist=1e-05 | Overlapping vertices within *merge_dist* that belong to ONE shell. |
+| `duplicate_verts` | BLOCKER | merge_dist=1e-05 | Overlapping vertices within *merge_dist* that belong to ONE shell, or overlap an ORPHAN vertex (a vertex that belongs to NO face). |
 | `lamina` | BLOCKER | — | Lamina faces — the contour repeats a vertex or traverses the same edge twice, so the face has zero thickness (isLamina analog, computed). |
 | `zero_length_edges` | BLOCKER | tol=1e-08 | Edges at or below the length *tol* — degenerate geometry from merges/booleans. |
 | `starlike` | WARNING | zero_area_threshold=1e-10 | Non-starlike faces (quads and n-gons; tris cannot self-intersect). |
